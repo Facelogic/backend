@@ -3,6 +3,7 @@ import type { Model, NonAttribute, Optional } from 'sequelize';
 import type { PickupStatus, ValidationMethod } from '../../db/models/enums.ts';
 import type { AlertInstance } from './alert.interface.ts';
 import type { GuardianInstance } from './guardian.interface.ts';
+import type { LearnedFaceTemplateInstance } from './learned-face-template.interface.ts';
 import type { NotificationInstance } from './notification.interface.ts';
 import type { PickupCodeInstance } from './pickup-code.interface.ts';
 import type { PickupPhotoInstance } from './pickup-photo.interface.ts';
@@ -40,6 +41,7 @@ export interface PickupInstance extends Model<PickupAttributes, PickupCreationAt
   guardian?: NonAttribute<GuardianInstance>;
   recordedBy?: NonAttribute<UserInstance>;
   pickupCode?: NonAttribute<PickupCodeInstance>;
+  learnedFaceTemplates?: NonAttribute<LearnedFaceTemplateInstance[]>;
   photos?: NonAttribute<PickupPhotoInstance[]>;
   notifications?: NonAttribute<NotificationInstance[]>;
   alerts?: NonAttribute<AlertInstance[]>;

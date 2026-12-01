@@ -8,6 +8,7 @@ import type { AuditLogInstance } from './audit-log.interface.ts';
 import type { ClassroomInstance } from './classroom.interface.ts';
 import type { FaceEnrollmentInstance } from './face-enrollment.interface.ts';
 import type { GuardianInstance } from './guardian.interface.ts';
+import type { LearnedFaceTemplateInstance } from './learned-face-template.interface.ts';
 import type { LevelScheduleInstance } from './level-schedule.interface.ts';
 import type { MediaInstance } from './media.interface.ts';
 import type { NotificationInstance } from './notification.interface.ts';
@@ -57,6 +58,7 @@ export interface SchoolInstance extends Model<SchoolAttributes, SchoolCreationAt
   shifts?: NonAttribute<ShiftInstance[]>;
   timeEntries?: NonAttribute<TimeEntryInstance[]>;
   faceEnrollments?: NonAttribute<FaceEnrollmentInstance[]>;
+  learnedFaceTemplates?: NonAttribute<LearnedFaceTemplateInstance[]>;
   arrivals?: NonAttribute<ArrivalInstance[]>;
   pickups?: NonAttribute<PickupInstance[]>;
   notifications?: NonAttribute<NotificationInstance[]>;

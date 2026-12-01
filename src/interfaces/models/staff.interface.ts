@@ -2,6 +2,7 @@
 import type { Model, NonAttribute, Optional } from 'sequelize';
 import type { ClassroomInstance } from './classroom.interface.ts';
 import type { FaceEnrollmentInstance } from './face-enrollment.interface.ts';
+import type { LearnedFaceTemplateInstance } from './learned-face-template.interface.ts';
 import type { ShiftInstance } from './shift.interface.ts';
 import type { TimeEntryInstance } from './time-entry.interface.ts';
 import type { UserInstance } from './user.interface.ts';
@@ -24,4 +25,5 @@ export interface StaffInstance extends Model<StaffAttributes, StaffCreationAttri
   classrooms?: NonAttribute<ClassroomInstance[]>;
   timeEntries?: NonAttribute<TimeEntryInstance[]>;
   faceEnrollment?: NonAttribute<FaceEnrollmentInstance>;
+  learnedFaceTemplates?: NonAttribute<LearnedFaceTemplateInstance[]>;
 }

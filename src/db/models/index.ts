@@ -12,8 +12,10 @@ import defineAuthorization from './authorization.ts';
 import defineDocumentType from './document-type.ts';
 import defineFaceEnrollment from './face-enrollment.ts';
 import defineFaceParameters from './face-parameters.ts';
+import defineFaceTemplate from './face-template.ts';
 import defineGuardian from './guardian.ts';
 import defineInvitation from './invitation.ts';
+import defineLearnedFaceTemplate from './learned-face-template.ts';
 import defineLevelSchedule from './level-schedule.ts';
 import defineMenuRole from './menu-role.ts';
 import defineMenu from './menu.ts';
@@ -63,6 +65,8 @@ const models = {
   Staff: defineStaff(sequelize),
   TimeEntry: defineTimeEntry(sequelize),
   FaceEnrollment: defineFaceEnrollment(sequelize),
+  FaceTemplate: defineFaceTemplate(sequelize),
+  LearnedFaceTemplate: defineLearnedFaceTemplate(sequelize),
   Arrival: defineArrival(sequelize),
   Pickup: definePickup(sequelize),
   PickupPhoto: definePickupPhoto(sequelize),
@@ -103,6 +107,8 @@ export const {
   Staff,
   TimeEntry,
   FaceEnrollment,
+  FaceTemplate,
+  LearnedFaceTemplate,
   Arrival,
   Pickup,
   PickupPhoto,

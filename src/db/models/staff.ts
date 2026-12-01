@@ -23,6 +23,7 @@ export default function defineStaff(sequelize: Sequelize) {
       Staff.hasMany(models.Classroom, { foreignKey: 'staffId', as: 'classrooms' });
       Staff.hasMany(models.TimeEntry, { foreignKey: 'staffId', as: 'timeEntries' });
       Staff.hasOne(models.FaceEnrollment, { foreignKey: 'staffId', as: 'faceEnrollment' });
+      Staff.hasMany(models.LearnedFaceTemplate, { foreignKey: 'staffId', as: 'learnedFaceTemplates' });
     },
   });
 }

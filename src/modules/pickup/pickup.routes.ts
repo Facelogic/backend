@@ -8,6 +8,8 @@ const router = Router();
 router.use(authenticate, authorize('SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'));
 
 router.get('/', controller.list);
-router.post('/', controller.create); // JSON, or multipart/form-data with a `photo` file
+// JSON, or multipart/form-data with a `photo` file.
+router.post('/', controller.create);
+router.post('/station', controller.createFromStation); // authorized by face recognition, with its template
 
 export default router;

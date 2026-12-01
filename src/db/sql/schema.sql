@@ -48,6 +48,9 @@ CREATE TYPE "CodeIssuer" AS ENUM ('PRIMARY_GUARDIANS', 'ALL_GUARDIANS');
 -- CreateEnum
 CREATE TYPE "ReportType" AS ENUM ('ATTENDANCE', 'PICKUPS');
 
+-- CreateEnum
+CREATE TYPE "FacePose" AS ENUM ('FRONT', 'RIGHT', 'LEFT');
+
 -- CreateEnum (Sequelize-managed, media table)
 CREATE TYPE "enum_media_kind" AS ENUM ('image', 'video');
 
@@ -333,9 +336,58 @@ CREATE TABLE "FaceEnrollment" (
     "consentAt" TIMESTAMPTZ(3) NOT NULL,
     "learnedTemplates" INTEGER NOT NULL DEFAULT 0,
     "lastTemplateAt" TIMESTAMPTZ(3),
+    "engineName" VARCHAR(40),
+    "engineVersion" VARCHAR(20),
+    "parametersVersion" INTEGER,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "FaceEnrollment_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "FaceTemplate" (
+    "id" UUID NOT NULL,
+    "faceEnrollmentId" UUID NOT NULL,
+    "pose" "FacePose" NOT NULL,
+    "descriptor" REAL[] NOT NULL,
+    "detectionScore" DOUBLE PRECISION NOT NULL,
+    "yaw" DOUBLE PRECISION NOT NULL,
+    "faceWidth" DOUBLE PRECISION NOT NULL,
+    "brightness" DOUBLE PRECISION NOT NULL,
+    "real" DOUBLE PRECISION NOT NULL,
+    "live" DOUBLE PRECISION NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "FaceTemplate_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "LearnedFaceTemplate" (
+    "id" UUID NOT NULL,
+    "faceEnrollmentId" UUID NOT NULL,
+    "staffId" UUID,
+    "guardianId" UUID,
+    "schoolId" UUID NOT NULL,
+    "stationId" UUID,
+    "attendanceId" UUID,
+    "pickupId" UUID,
+    "capturedAt" TIMESTAMPTZ(3) NOT NULL,
+    "engineName" VARCHAR(40) NOT NULL,
+    "engineVersion" VARCHAR(20) NOT NULL,
+    "parametersVersion" INTEGER NOT NULL,
+    "descriptor" REAL[] NOT NULL,
+    "confidence" DOUBLE PRECISION NOT NULL,
+    "margin" DOUBLE PRECISION NOT NULL,
+    "poseSimilarity" DOUBLE PRECISION NOT NULL,
+    "detectionScore" DOUBLE PRECISION NOT NULL,
+    "yaw" DOUBLE PRECISION NOT NULL,
+    "faceWidth" DOUBLE PRECISION NOT NULL,
+    "brightness" DOUBLE PRECISION NOT NULL,
+    "real" DOUBLE PRECISION NOT NULL,
+    "live" DOUBLE PRECISION NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "LearnedFaceTemplate_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -687,6 +739,36 @@ CREATE UNIQUE INDEX "FaceEnrollment_guardianId_key" ON "FaceEnrollment"("guardia
 CREATE INDEX "FaceEnrollment_schoolId_idx" ON "FaceEnrollment"("schoolId");
 
 -- CreateIndex
+CREATE INDEX "FaceEnrollment_parametersVersion_idx" ON "FaceEnrollment"("parametersVersion");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "FaceTemplate_faceEnrollmentId_pose_key" ON "FaceTemplate"("faceEnrollmentId", "pose");
+
+-- CreateIndex
+CREATE INDEX "LearnedFaceTemplate_faceEnrollmentId_capturedAt_idx" ON "LearnedFaceTemplate"("faceEnrollmentId", "capturedAt");
+
+-- CreateIndex
+CREATE INDEX "LearnedFaceTemplate_staffId_idx" ON "LearnedFaceTemplate"("staffId");
+
+-- CreateIndex
+CREATE INDEX "LearnedFaceTemplate_guardianId_idx" ON "LearnedFaceTemplate"("guardianId");
+
+-- CreateIndex
+CREATE INDEX "LearnedFaceTemplate_schoolId_idx" ON "LearnedFaceTemplate"("schoolId");
+
+-- CreateIndex
+CREATE INDEX "LearnedFaceTemplate_stationId_idx" ON "LearnedFaceTemplate"("stationId");
+
+-- CreateIndex
+CREATE INDEX "LearnedFaceTemplate_attendanceId_idx" ON "LearnedFaceTemplate"("attendanceId");
+
+-- CreateIndex
+CREATE INDEX "LearnedFaceTemplate_pickupId_idx" ON "LearnedFaceTemplate"("pickupId");
+
+-- CreateIndex
+CREATE INDEX "LearnedFaceTemplate_parametersVersion_idx" ON "LearnedFaceTemplate"("parametersVersion");
+
+-- CreateIndex
 CREATE INDEX "Arrival_schoolId_occurredAt_idx" ON "Arrival"("schoolId", "occurredAt");
 
 -- CreateIndex
@@ -786,6 +868,18 @@ ALTER TABLE "DocumentType" ADD CONSTRAINT "DocumentType_size_check" CHECK ("size
 ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_level_check" CHECK ("level" IN ('PRESCHOOL', 'PRIMARY', 'SECONDARY'));
 
 -- AddCheck
+ALTER TABLE "FaceTemplate" ADD CONSTRAINT "FaceTemplate_descriptor_check" CHECK (array_length("descriptor", 1) = 1024);
+
+-- AddCheck
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_descriptor_check" CHECK (array_length("descriptor", 1) = 1024);
+
+-- AddCheck
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_event_check" CHECK (
+    ("staffId" IS NOT NULL AND "attendanceId" IS NOT NULL AND "guardianId" IS NULL AND "pickupId" IS NULL)
+    OR ("guardianId" IS NOT NULL AND "pickupId" IS NOT NULL AND "staffId" IS NULL AND "attendanceId" IS NULL)
+);
+
+-- AddCheck
 ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_status_check" CHECK ("status" IN (0, 1));
 
 -- AddCheck
@@ -880,6 +974,36 @@ ALTER TABLE "FaceEnrollment" ADD CONSTRAINT "FaceEnrollment_staffId_fkey" FOREIG
 
 -- AddForeignKey
 ALTER TABLE "FaceEnrollment" ADD CONSTRAINT "FaceEnrollment_guardianId_fkey" FOREIGN KEY ("guardianId") REFERENCES "Guardian"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "FaceEnrollment" ADD CONSTRAINT "FaceEnrollment_parametersVersion_fkey" FOREIGN KEY ("parametersVersion") REFERENCES "FaceParameters"("version") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "FaceTemplate" ADD CONSTRAINT "FaceTemplate_faceEnrollmentId_fkey" FOREIGN KEY ("faceEnrollmentId") REFERENCES "FaceEnrollment"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_faceEnrollmentId_fkey" FOREIGN KEY ("faceEnrollmentId") REFERENCES "FaceEnrollment"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_staffId_fkey" FOREIGN KEY ("staffId") REFERENCES "Staff"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_guardianId_fkey" FOREIGN KEY ("guardianId") REFERENCES "Guardian"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_schoolId_fkey" FOREIGN KEY ("schoolId") REFERENCES "School"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_stationId_fkey" FOREIGN KEY ("stationId") REFERENCES "Station"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_attendanceId_fkey" FOREIGN KEY ("attendanceId") REFERENCES "TimeEntry"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_pickupId_fkey" FOREIGN KEY ("pickupId") REFERENCES "Pickup"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "LearnedFaceTemplate" ADD CONSTRAINT "LearnedFaceTemplate_parametersVersion_fkey" FOREIGN KEY ("parametersVersion") REFERENCES "FaceParameters"("version") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "Arrival" ADD CONSTRAINT "Arrival_schoolId_fkey" FOREIGN KEY ("schoolId") REFERENCES "School"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

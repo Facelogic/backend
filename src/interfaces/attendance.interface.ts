@@ -1,5 +1,6 @@
 import type { TimeEntrySource } from "../db/models/enums.ts";
 import type { PaginationQuery } from "../utils/pagination.util.ts";
+import type { LearnedTemplateResult } from "./learned-template.interface.ts";
 
 // Derived from the entry (no DB column), in this order:
 // IN_PROGRESS = no clock-out yet (today) · INCOMPLETE = no clock-out and the day is over ·
@@ -39,7 +40,7 @@ export interface AttendanceListItem {
     station: string | null;
 }
 
-// Body of POST /api/attendance.
+// Body of POST /api/attendance (manual entry).
 export interface AttendanceInput {
     staffId?: unknown;
     shiftId?: unknown; // shift of this attendance (chosen when recording it)
@@ -47,10 +48,24 @@ export interface AttendanceInput {
     stationId?: unknown;
     clockInAt?: unknown; // ISO timestamp; defaults to now
     clockOutAt?: unknown; // ISO timestamp, optional
-    source?: unknown;
-    manualReason?: unknown;
+    source?: unknown; // optional; only MANUAL
+    manualReason?: unknown; // required
+    remarks?: unknown;
+    template?: unknown; // rejected: only POST /api/attendance/station takes it
+}
+
+// Body of POST /api/attendance/station (face recognition).
+export interface StationAttendanceInput {
+    staffId?: unknown;
+    shiftId?: unknown; // shift of this attendance
+    schoolId?: unknown; // SUPERADMIN only
+    stationId?: unknown; // required
+    clockInAt?: unknown; // ISO timestamp; defaults to now
+    clockOutAt?: unknown; // ISO timestamp, optional
+    source?: unknown; // optional; only STATION
     remarks?: unknown;
     confidence?: unknown;
+    template?: unknown; // LearnedTemplateInput; required
 }
 
 // Response of POST /api/attendance.
@@ -61,6 +76,9 @@ export interface AttendanceCreated {
     overtimeMin: number;
     status: AttendanceStatus;
 }
+
+// Response of POST /api/attendance/station.
+export interface StationAttendanceCreated extends AttendanceCreated, LearnedTemplateResult {}
 
 // Query string of GET /api/attendance; every filter is optional.
 export interface AttendanceListFilters extends PaginationQuery {

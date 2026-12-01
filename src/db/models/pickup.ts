@@ -36,6 +36,7 @@ export default function definePickup(sequelize: Sequelize) {
       Pickup.belongsTo(models.Guardian, { foreignKey: 'guardianId', as: 'guardian' });
       Pickup.belongsTo(models.User, { foreignKey: 'recordedById', as: 'recordedBy' });
       Pickup.belongsTo(models.PickupCode, { foreignKey: 'pickupCodeId', as: 'pickupCode' });
+      Pickup.hasMany(models.LearnedFaceTemplate, { foreignKey: 'pickupId', as: 'learnedFaceTemplates' });
       Pickup.hasMany(models.PickupPhoto, { foreignKey: 'pickupId', as: 'photos' });
       Pickup.hasMany(models.Notification, { foreignKey: 'pickupId', as: 'notifications' });
       Pickup.hasMany(models.Alert, { foreignKey: 'pickupId', as: 'alerts' });

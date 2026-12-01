@@ -24,6 +24,7 @@ export default function defineStation(sequelize: Sequelize) {
     associate(models: Models) {
       Station.belongsTo(models.School, { foreignKey: 'schoolId', as: 'school' });
       Station.hasMany(models.TimeEntry, { foreignKey: 'stationId', as: 'timeEntries' });
+      Station.hasMany(models.LearnedFaceTemplate, { foreignKey: 'stationId', as: 'learnedFaceTemplates' });
       Station.hasMany(models.Arrival, { foreignKey: 'stationId', as: 'arrivals' });
       Station.hasMany(models.Pickup, { foreignKey: 'stationId', as: 'pickups' });
     },

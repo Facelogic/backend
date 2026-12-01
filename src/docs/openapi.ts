@@ -1,6 +1,7 @@
 // OpenAPI 3 spec served by Swagger UI at /api/docs (raw JSON at /api/docs.json).
 // Keep it in sync with the routes in src/modules/*/*.routes.ts.
 
+import { TemplateSkipReason } from '../interfaces/learned-template.interface.ts';
 import { ValidationMethod } from '../db/models/enums.ts';
 import {
   APP_ADMIN_SETTINGS_FIELDS,
@@ -45,6 +46,69 @@ const forbidden = errorResponse('Rol sin permiso');
 
 const nullableString = (extra: object = {}) => ({ type: 'string', nullable: true, ...extra });
 const nullableDate = { type: 'string', format: 'date-time', nullable: true };
+
+// ---- Enrollment (face descriptors: 1024 numbers per pose, engine "human")
+const DESCRIPTOR_LENGTH = 1024;
+// Deterministic fake descriptor so the Swagger example passes validation (exactly 1024 numbers).
+const sampleDescriptor = (seed: number) =>
+  Array.from({ length: DESCRIPTOR_LENGTH }, (_, i) => Number((Math.sin(seed * 1000 + i) * 0.05).toFixed(4)));
+const sampleQuality = (yaw: number) => ({ detectionScore: 0.92, yaw, faceWidth: 0.31, brightness: 130, real: 0.8, live: 0.8 });
+const samplePoses = [
+  { pose: 'FRONT', descriptor: sampleDescriptor(1), quality: sampleQuality(1.5) },
+  { pose: 'RIGHT', descriptor: sampleDescriptor(2), quality: sampleQuality(28) },
+  { pose: 'LEFT', descriptor: sampleDescriptor(3), quality: sampleQuality(-27) },
+];
+const enrollmentPoseItem = {
+  type: 'object',
+  required: ['pose', 'descriptor', 'quality'],
+  properties: {
+    pose: { type: 'string', enum: ['FRONT', 'RIGHT', 'LEFT'] },
+    descriptor: {
+      type: 'array',
+      minItems: DESCRIPTOR_LENGTH,
+      maxItems: DESCRIPTOR_LENGTH,
+      items: { type: 'number' },
+      description: `Descriptor facial del motor: exactamente ${DESCRIPTOR_LENGTH} números finitos`,
+    },
+    quality: ref('EnrollmentPoseQuality'),
+  },
+};
+const enrollmentCaptureProps = {
+  engine: {
+    type: 'object',
+    required: ['name', 'version'],
+    description: 'Motor que generó los descriptores',
+    properties: {
+      name: { type: 'string', maxLength: 40, example: 'human' },
+      version: { type: 'string', maxLength: 20, example: '3.3.6' },
+    },
+  },
+  parametersVersion: { type: 'integer', minimum: 1, example: 3, description: 'Versión existente de FaceParameters usada al capturar' },
+  poses: {
+    type: 'array',
+    minItems: 3,
+    maxItems: 3,
+    description: 'Una captura por pose: FRONT, RIGHT y LEFT (en cualquier orden, sin repetir)',
+    items: enrollmentPoseItem,
+  },
+};
+const enrollmentDateProps = {
+  enrolledAt: { type: 'string', format: 'date-time', description: 'Por defecto ahora; no puede ser futura' },
+  consentAt: { type: 'string', format: 'date-time', description: 'Fecha del consentimiento; no puede ser futura' },
+  learnedTemplates: { type: 'integer', minimum: 0, maximum: 1000, description: 'Plantillas aprendidas con el uso' },
+  lastTemplateAt: { type: 'string', format: 'date-time', nullable: true, description: 'No puede ser anterior a enrolledAt' },
+};
+
+// Outcome of the `template` in POST /api/attendance/station and POST /api/pickups/station.
+const templateResultProps = {
+  templateId: { type: 'string', format: 'uuid', nullable: true, description: 'Plantilla facial guardada; null si no se envió o no se guardó' },
+  templateSkipReason: {
+    type: 'string',
+    enum: [...TemplateSkipReason, null],
+    nullable: true,
+    description: 'Por qué no se guardó la plantilla enviada (el registro se guarda igual); null si se guardó o no se envió',
+  },
+};
 
 const FACE_NUMERIC_FIELDS = [
   'recongnitionMinimumSimilarityStudent',
@@ -251,7 +315,7 @@ const openapi = {
     {
       name: 'Schedules',
       description:
-        'Horarios por nivel de cada colegio (solo SUPERADMIN). Cada horario activo se aplica automáticamente a todas las aulas ' +
+        'Horarios por nivel de cada colegio (lectura: SUPERADMIN, APP_ADMIN y DOOR_STAFF; creación: solo SUPERADMIN). Cada horario activo se aplica automáticamente a todas las aulas ' +
         'de su colegio con el mismo nivel.',
     },
     {
@@ -262,10 +326,10 @@ const openapi = {
         `Solo APP_ADMIN (su colegio): ${codeList(appAdminOnlySettings)}. ` +
         `Ambos perfiles: ${codeList(sharedSettings)}.`,
     },
-    { name: 'Face Parameters', description: 'Parámetros de reconocimiento facial, versionados (solo SUPERADMIN)' },
+    { name: 'Face Parameters', description: 'Parámetros de reconocimiento facial, versionados (lectura: SUPERADMIN, APP_ADMIN y DOOR_STAFF; edición: solo SUPERADMIN)' },
     { name: 'Document Types', description: 'Catálogo de tipos de documento' },
     { name: 'Roles', description: 'Catálogo de roles asignables' },
-    { name: 'Dashboard', description: 'Indicadores de la consola del proveedor' },
+    { name: 'Dashboard', description: 'Indicadores de la consola del proveedor y del día en el colegio' },
     { name: 'Menus', description: 'Menú del usuario autenticado según su rol' },
     { name: 'Media', description: 'Archivos de cada colegio: subida directa (multipart) o con URL prefirmada' },
   ],
@@ -441,6 +505,60 @@ const openapi = {
           },
           department: { type: 'string', maxLength: 60, example: 'Primaria', description: 'Área del personal' },
           shiftId: { type: 'string', format: 'uuid', nullable: true, description: 'Turno del mismo colegio (opcional)' },
+        },
+      },
+      StaffListItem: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid', description: 'Id del personal (Staff)' },
+          userId: { type: 'string', format: 'uuid' },
+          name: { type: 'string', example: 'Carlos Mendoza Ríos', description: 'Nombre completo (del usuario)' },
+          position: { type: 'string', example: 'Docente', description: 'Cargo (del usuario); "-" si no tiene' },
+          department: { type: 'string', example: 'Primaria', description: 'Área' },
+          face: { type: 'string', example: '22/11/2026', description: 'Fecha del enrolamiento facial (dd/mm/yyyy, Lima); "-" si no está enrolado' },
+          faceEnrolled: { type: 'boolean', description: 'true si tiene rostro enrolado' },
+        },
+      },
+      StaffDetail: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid', description: 'Id del personal (Staff)' },
+          userId: { type: 'string', format: 'uuid' },
+          name: { type: 'string' },
+          email: { type: 'string', format: 'email' },
+          phone: nullableString(),
+          position: nullableString({ description: 'Cargo' }),
+          documentTypeId: nullableString({ format: 'uuid' }),
+          document: nullableString(),
+          roleId: { type: 'string', format: 'uuid' },
+          role: { type: 'string', example: 'DOOR_STAFF', description: 'Código del rol' },
+          schoolId: nullableString({ format: 'uuid' }),
+          school: nullableString(),
+          status: { type: 'string', enum: ['DISABLED', 'ACTIVE', 'INVITED'], description: 'Estado del usuario' },
+          department: { type: 'string', description: 'Área' },
+          shiftId: nullableString({ format: 'uuid' }),
+          shift: nullableString({ description: 'Nombre del turno' }),
+          face: { type: 'string', description: 'Fecha del enrolamiento facial (dd/mm/yyyy, Lima); "-" si no está enrolado' },
+          faceEnrolled: { type: 'boolean' },
+          faceEnrollmentId: nullableString({ format: 'uuid', description: 'Id del enrolamiento (para /api/enrollments/{id})' }),
+        },
+      },
+      UpdateStaffRequest: {
+        type: 'object',
+        description:
+          'Solo se modifican los campos enviados, en una transacción. name, email, phone, position, documentTypeId, document y roleId ' +
+          'se guardan en el usuario (mismas reglas que PUT /api/user/{id}, pero `position` no se puede borrar); department y shiftId en Staff. ' +
+          'El colegio no se puede cambiar.',
+        properties: {
+          name: { type: 'string', maxLength: 120 },
+          email: userWritableFields.email,
+          phone: userWritableFields.phone,
+          position: { type: 'string', maxLength: 80, example: 'Docente', description: 'Cargo (no se puede dejar vacío)' },
+          documentTypeId: userWritableFields.documentTypeId,
+          document: userWritableFields.document,
+          roleId: userWritableFields.roleId,
+          department: { type: 'string', maxLength: 60, example: 'Primaria', description: 'Área (no se puede dejar vacía)' },
+          shiftId: { type: 'string', format: 'uuid', nullable: true, description: 'Turno del mismo colegio; null o "" lo quita' },
         },
       },
       UpdateUserRequest: {
@@ -646,17 +764,46 @@ const openapi = {
           status: {
             type: 'string',
             enum: ['AUTHORIZED', 'DENIED', 'MANUAL'],
-            description: 'Por defecto MANUAL si method = MANUAL, si no AUTHORIZED. MANUAL exige manualReason.',
+            description: 'Por defecto MANUAL si method = MANUAL, si no AUTHORIZED. MANUAL exige manualReason. AUTHORIZED con method FACE se registra en /api/pickups/station.',
           },
           guardianId: {
             type: 'string',
             format: 'uuid',
             description:
-              'Apoderado que recoge. Con status AUTHORIZED y method FACE / CODE / NATIONAL_ID debe tener una autorización vigente con canPickUp.',
+              'Apoderado que recoge. Con status AUTHORIZED y method CODE / NATIONAL_ID debe tener una autorización vigente con canPickUp.',
           },
           pickedUpBy: { type: 'string', maxLength: 120, example: 'María Torres' },
           confidence: { type: 'number', minimum: 0, maximum: 100, description: 'Similitud del reconocimiento facial' },
           manualReason: { type: 'string', maxLength: 160 },
+          noPhotoReason: { type: 'string', maxLength: 160, description: 'Motivo por el que no hay foto' },
+          mediaId: { type: 'string', format: 'uuid', description: 'Imagen ya subida por /api/media (alternativa a `photo`)' },
+          photo: { type: 'string', format: 'binary', description: 'Solo multipart: jpg, png o webp' },
+          photoType: { type: 'string', enum: ['FACE_VALIDATION', 'QR_SCAN', 'EXIT'], default: 'EXIT' },
+          guardianNotified: {
+            type: 'boolean',
+            default: false,
+            description:
+              'true si ya se avisó a los apoderados: se registra una notificación EXIT por cada apoderado con autorización vigente y receivesNotifications',
+          },
+        },
+      },
+      StationPickupRequest: {
+        type: 'object',
+        required: ['studentId', 'stationId', 'guardianId', 'template'],
+        description:
+          'Recojo autorizado por reconocimiento facial. Se envía como JSON o, para adjuntar la foto, como multipart/form-data con el ' +
+          'archivo en `photo` (y `template` como texto JSON).',
+        properties: {
+          studentId: { type: 'string', format: 'uuid' },
+          schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN; por defecto el colegio del alumno' },
+          stationId: { type: 'string', format: 'uuid', description: 'Estación que registró el retiro (del mismo colegio)' },
+          guardianId: { type: 'string', format: 'uuid', description: 'Apoderado reconocido; debe tener una autorización vigente con canPickUp' },
+          template: ref('LearnedTemplate'),
+          occurredAt: { type: 'string', format: 'date-time', description: 'Hora del retiro; por defecto ahora' },
+          method: { type: 'string', enum: ['FACE'], description: 'Opcional; siempre FACE' },
+          status: { type: 'string', enum: ['AUTHORIZED'], description: 'Opcional; siempre AUTHORIZED' },
+          pickedUpBy: { type: 'string', maxLength: 120, description: 'Por defecto el nombre del apoderado' },
+          confidence: { type: 'number', minimum: 0, maximum: 100, description: 'Similitud del reconocimiento facial' },
           noPhotoReason: { type: 'string', maxLength: 160, description: 'Motivo por el que no hay foto' },
           mediaId: { type: 'string', format: 'uuid', description: 'Imagen ya subida por /api/media (alternativa a `photo`)' },
           photo: { type: 'string', format: 'binary', description: 'Solo multipart: jpg, png o webp' },
@@ -678,6 +825,39 @@ const openapi = {
           notifiedGuardians: { type: 'integer', description: 'Apoderados registrados como notificados' },
         },
       },
+      StationPickupCreated: {
+        allOf: [ref('PickupCreated'), { type: 'object', properties: { ...templateResultProps } }],
+      },
+      LearnedTemplate: {
+        type: 'object',
+        required: ['engine', 'parametersVersion', 'descriptor', 'match', 'quality'],
+        description:
+          'Plantilla facial aprendida del reconocimiento. Persona, colegio, estación y registro (asistencia o recojo) se toman del ' +
+          'registro que la contiene. En multipart se envía como texto JSON. El descriptor nunca se devuelve. Solo se guarda si cumple los límites de aprendizaje ' +
+          'de la última versión de FaceParameters (si no, templateSkipReason indica el motivo); al llegar a learningTemplatePerPerson ' +
+          'se descarta la más antigua. learningFrequencyPerPerson = días mínimos entre plantillas (1 = diaria, 7 = semanal).',
+        properties: {
+          person: {
+            type: 'object',
+            description: 'Opcional; si se envía debe ser la persona del registro',
+            properties: { kind: { type: 'string', enum: ['STAFF', 'GUARDIAN'] }, id: { type: 'string', format: 'uuid' } },
+          },
+          capturedAt: { type: 'string', format: 'date-time', description: 'Por defecto la hora del registro; no puede ser futura' },
+          engine: enrollmentCaptureProps.engine,
+          parametersVersion: enrollmentCaptureProps.parametersVersion,
+          descriptor: enrollmentPoseItem.properties.descriptor,
+          match: {
+            type: 'object',
+            required: ['confidence', 'margin', 'poseSimilarity'],
+            properties: {
+              confidence: { type: 'number', minimum: 0, maximum: 100, example: 82 },
+              margin: { type: 'number', minimum: 0, maximum: 100, example: 21, description: 'Ventaja sobre el segundo lugar' },
+              poseSimilarity: { type: 'number', minimum: 0, maximum: 100, example: 74, description: 'Similitud con las poses enroladas' },
+            },
+          },
+          quality: ref('EnrollmentPoseQuality'),
+        },
+      },
       EnrollmentListItem: {
         type: 'object',
         properties: {
@@ -687,42 +867,123 @@ const openapi = {
           name: { type: 'string', example: 'Carlos Mendoza Ríos', description: 'Nombre de la persona' },
           enrolledAt: { type: 'string', format: 'date-time' },
           enrolledDate: { type: 'string', example: '23/11/2026', description: 'Fecha de enrolado dd/mm/yyyy (Lima)' },
-          poses: { type: 'integer', example: 3 },
+          poses: { type: 'integer', example: 3, description: 'Cantidad de poses guardadas (plantillas con descriptor); 0 en enrolamientos anteriores' },
           learnedTemplates: { type: 'integer', example: 2, description: 'Plantillas aprendidas con el uso' },
           lastTemplateAt: nullableDate,
+          schoolId: { type: 'string', format: 'uuid' },
           school: { type: 'string' },
         },
       },
-      EnrollmentDetail: {
-        allOf: [
-          ref('EnrollmentListItem'),
-          {
-            type: 'object',
-            properties: {
-              schoolId: { type: 'string', format: 'uuid' },
-              consentAt: { type: 'string', format: 'date-time', description: 'Fecha del consentimiento' },
-              updatedAt: { type: 'string', format: 'date-time' },
-            },
-          },
-        ],
+      EnrollmentPoseQuality: {
+        type: 'object',
+        required: ['detectionScore', 'yaw', 'faceWidth', 'brightness', 'real', 'live'],
+        properties: {
+          detectionScore: { type: 'number', minimum: 0, maximum: 1, example: 0.92 },
+          yaw: { type: 'number', minimum: -90, maximum: 90, example: 1.5, description: 'Giro de la cabeza en grados' },
+          faceWidth: { type: 'number', minimum: 0, maximum: 1, example: 0.31, description: 'Ancho del rostro / ancho del cuadro' },
+          brightness: { type: 'number', minimum: 0, maximum: 255, example: 130 },
+          real: { type: 'number', minimum: 0, maximum: 1, example: 0.8, description: 'Anti-suplantación' },
+          live: { type: 'number', minimum: 0, maximum: 1, example: 0.8, description: 'Prueba de vida' },
+        },
       },
-      EnrollmentRequest: {
+      EnrollmentDetail: {
         type: 'object',
         description:
-          'POST: obligatorios staffId o guardianId (solo uno), poses y el consentimiento (consentAt, o consent = true para registrarlo ahora). ' +
-          'Una persona solo puede tener un enrolamiento. ' +
-          'PUT: solo se cambian los campos enviados (poses, enrolledAt, consentAt, learnedTemplates, lastTemplateAt; null o vacío limpia lastTemplateAt); ' +
-          'no se puede cambiar la persona.',
+          'Misma estructura que el body de POST / PUT (person, consent, engine, parametersVersion, poses) sin los descriptores, ' +
+          'más los datos del enrolamiento.',
         properties: {
-          staffId: { type: 'string', format: 'uuid', description: 'Solo en POST' },
-          guardianId: { type: 'string', format: 'uuid', description: 'Solo en POST' },
-          poses: { type: 'integer', minimum: 1, maximum: 20, example: 3 },
-          enrolledAt: { type: 'string', format: 'date-time', description: 'Por defecto ahora' },
+          id: { type: 'string', format: 'uuid' },
+          person: {
+            type: 'object',
+            properties: {
+              kind: { type: 'string', enum: ['STAFF', 'GUARDIAN'] },
+              id: { type: 'string', format: 'uuid' },
+              name: { type: 'string', example: 'Carlos Mendoza Ríos' },
+            },
+          },
+          consent: { type: 'boolean', example: true, description: 'Siempre true: no hay enrolamiento sin consentimiento' },
           consentAt: { type: 'string', format: 'date-time' },
-          consent: { type: 'boolean', description: 'true = consentimiento otorgado ahora (si no se envía consentAt)' },
-          learnedTemplates: { type: 'integer', minimum: 0, maximum: 1000, default: 0, description: 'Plantillas aprendidas con el uso' },
-          lastTemplateAt: { type: 'string', format: 'date-time', nullable: true, description: 'No puede ser anterior a enrolledAt' },
-          schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN, solo en POST; por defecto el colegio de la persona' },
+          engine: {
+            type: 'object',
+            nullable: true,
+            description: 'null en enrolamientos anteriores al guardado de descriptores',
+            properties: { name: { type: 'string', example: 'human' }, version: { type: 'string', example: '3.3.6' } },
+          },
+          parametersVersion: { type: 'integer', nullable: true, example: 3 },
+          poses: {
+            type: 'array',
+            description: 'FRONT, RIGHT, LEFT (vacío en enrolamientos anteriores). El descriptor nunca se devuelve',
+            items: {
+              type: 'object',
+              properties: {
+                pose: { type: 'string', enum: ['FRONT', 'RIGHT', 'LEFT'] },
+                quality: ref('EnrollmentPoseQuality'),
+                capturedAt: { type: 'string', format: 'date-time' },
+              },
+            },
+          },
+          enrolledAt: { type: 'string', format: 'date-time' },
+          enrolledDate: { type: 'string', example: '27/11/2026', description: 'dd/mm/yyyy (Lima)' },
+          learnedTemplates: { type: 'integer', example: 0 },
+          lastTemplateAt: nullableDate,
+          schoolId: { type: 'string', format: 'uuid' },
+          school: { type: 'string' },
+          updatedAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      EnrollmentCreateRequest: {
+        type: 'object',
+        description:
+          'Obligatorios: person, el consentimiento (consent = true, o consentAt), engine, parametersVersion y poses. ' +
+          'La persona debe ser del colegio del usuario y solo puede tener un enrolamiento.',
+        required: ['person', 'engine', 'parametersVersion', 'poses'],
+        properties: {
+          person: {
+            type: 'object',
+            required: ['kind', 'id'],
+            properties: {
+              kind: { type: 'string', enum: ['STAFF', 'GUARDIAN'], description: 'Personal o apoderado' },
+              id: { type: 'string', format: 'uuid', description: 'Id del personal (Staff) o del apoderado (Guardian)' },
+            },
+          },
+          consent: { type: 'boolean', example: true, description: 'true = consentimiento otorgado ahora (obligatorio si no se envía consentAt)' },
+          ...enrollmentCaptureProps,
+          ...enrollmentDateProps,
+          schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN; por defecto el colegio de la persona (debe coincidir)' },
+        },
+        example: {
+          person: { kind: 'STAFF', id: '3fa85f64-5717-4562-b3fc-2c963f66afa6' },
+          consent: true,
+          engine: { name: 'human', version: '3.3.6' },
+          parametersVersion: 3,
+          poses: samplePoses,
+        },
+      },
+      EnrollmentUpdateRequest: {
+        type: 'object',
+        description:
+          'Reenrolamiento con el mismo body que POST: obligatorios el consentimiento (consent = true, o consentAt), engine, ' +
+          'parametersVersion y poses. person es opcional y, si se envía, debe ser la persona del enrolamiento (no se puede cambiar). ' +
+          'Reemplaza las plantillas guardadas; enrolledAt pasa a ahora (o el enviado) y las plantillas aprendidas se reinician ' +
+          '(learnedTemplates = 0, lastTemplateAt = null).',
+        required: ['engine', 'parametersVersion', 'poses'],
+        properties: {
+          person: {
+            type: 'object',
+            description: 'Opcional; debe coincidir con la persona del enrolamiento',
+            properties: { kind: { type: 'string', enum: ['STAFF', 'GUARDIAN'] }, id: { type: 'string', format: 'uuid' } },
+          },
+          consent: { type: 'boolean', example: true, description: 'true = consentimiento otorgado ahora (obligatorio si no se envía consentAt)' },
+          consentAt: enrollmentDateProps.consentAt,
+          ...enrollmentCaptureProps,
+          enrolledAt: enrollmentDateProps.enrolledAt,
+        },
+        example: {
+          person: { kind: 'STAFF', id: '3fa85f64-5717-4562-b3fc-2c963f66afa6' },
+          consent: true,
+          engine: { name: 'human', version: '3.3.6' },
+          parametersVersion: 3,
+          poses: samplePoses,
         },
       },
       AttendanceListItem: {
@@ -757,9 +1018,9 @@ const openapi = {
       },
       AttendanceRequest: {
         type: 'object',
-        required: ['staffId', 'shiftId'],
+        required: ['staffId', 'shiftId', 'manualReason'],
         description:
-          'El turno se elige al registrar la asistencia (no depende del personal); tardanza, horas trabajadas y horas extra se calculan con él (hora de Lima): ' +
+          'Registro manual. El turno se elige al registrar la asistencia (no depende del personal); tardanza, horas trabajadas y horas extra se calculan con él (hora de Lima): ' +
           'tardanza solo en turnos FIXED, cuando la demora supera graceMin (cuenta toda la demora); el refrigerio (breakDeductionMin) ' +
           'se descuenta si la asistencia lo cubre completo; horas extra (si countOvertime) = minutos después de endTime en FIXED, ' +
           'o tiempo trabajado por encima del programado en FLEXIBLE. No se permite cruzarse con otra asistencia del mismo personal.',
@@ -767,13 +1028,29 @@ const openapi = {
           staffId: { type: 'string', format: 'uuid' },
           shiftId: { type: 'string', format: 'uuid', description: 'Turno de esta asistencia (del mismo colegio)' },
           schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN; por defecto el colegio del usuario del personal' },
+          stationId: { type: 'string', format: 'uuid', description: 'Opcional; estación del mismo colegio' },
+          clockInAt: { type: 'string', format: 'date-time', description: 'Entrada; por defecto ahora' },
+          clockOutAt: { type: 'string', format: 'date-time', description: 'Salida (opcional); posterior a la entrada y máximo 24 h después' },
+          source: { type: 'string', enum: ['MANUAL'], description: 'Opcional; siempre MANUAL' },
+          manualReason: { type: 'string', maxLength: 120, example: 'Olvidó marcar' },
+          remarks: { type: 'string', maxLength: 300, description: 'Observación' },
+        },
+      },
+      StationAttendanceRequest: {
+        type: 'object',
+        required: ['staffId', 'shiftId', 'stationId', 'template'],
+        description: 'Registro por reconocimiento facial. Los cálculos y la regla de cruces son los mismos que en AttendanceRequest.',
+        properties: {
+          staffId: { type: 'string', format: 'uuid' },
+          shiftId: { type: 'string', format: 'uuid', description: 'Turno de esta asistencia (del mismo colegio)' },
+          schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN; por defecto el colegio del usuario del personal' },
           stationId: { type: 'string', format: 'uuid', description: 'Estación que registró la marcación (del mismo colegio)' },
           clockInAt: { type: 'string', format: 'date-time', description: 'Entrada; por defecto ahora' },
           clockOutAt: { type: 'string', format: 'date-time', description: 'Salida (opcional); posterior a la entrada y máximo 24 h después' },
-          source: { type: 'string', enum: ['STATION', 'MANUAL'], description: 'Por defecto STATION si se envía stationId, si no MANUAL' },
-          manualReason: { type: 'string', maxLength: 120, description: 'Obligatorio si source = MANUAL' },
+          source: { type: 'string', enum: ['STATION'], description: 'Opcional; siempre STATION' },
           remarks: { type: 'string', maxLength: 300, description: 'Observación' },
           confidence: { type: 'number', minimum: 0, maximum: 100, description: 'Similitud del reconocimiento facial' },
+          template: ref('LearnedTemplate'),
         },
       },
       AttendanceCreated: {
@@ -785,6 +1062,9 @@ const openapi = {
           overtimeMin: { type: 'integer' },
           status: { type: 'string', enum: ['ON_TIME', 'LATE', 'IN_PROGRESS', 'INCOMPLETE'] },
         },
+      },
+      StationAttendanceCreated: {
+        allOf: [ref('AttendanceCreated'), { type: 'object', properties: { ...templateResultProps } }],
       },
       ClassroomItem: {
         type: 'object',
@@ -1018,6 +1298,49 @@ const openapi = {
           total: { type: 'integer', example: 15 },
           active: { type: 'integer', example: 14 },
           inactive: { type: 'integer', example: 1 },
+        },
+      },
+      AttendanceSummary: {
+        type: 'object',
+        description:
+          'Personal activo de un colegio en el día actual (Lima); cada persona se cuenta una vez. ' +
+          'totalStaff = arrivals + pending + absences; arrivals = onTime + late',
+        properties: {
+          date: { type: 'string', example: '30/11/2026', description: 'dd/mm/yyyy (Lima)' },
+          updatedAt: { type: 'string', format: 'date-time', description: 'Momento del cálculo' },
+          schoolId: { type: 'string', format: 'uuid' },
+          totalStaff: { type: 'integer', example: 40, description: 'Personal activo del colegio' },
+          arrivals: { type: 'integer', example: 34, description: 'Personal con ingreso hoy' },
+          onTime: { type: 'integer', example: 29, description: 'Ingresos puntuales (según el primer ingreso del día)' },
+          late: { type: 'integer', example: 5, description: 'Ingresos con tardanza (según el primer ingreso del día)' },
+          pending: {
+            type: 'integer',
+            example: 2,
+            description: 'Sin ingreso, pero aún no pasa la hora de inicio de su turno asignado más la tolerancia',
+          },
+          absences: {
+            type: 'integer',
+            example: 4,
+            description:
+              'Faltas: sin ingreso y ya pasó la hora de inicio de su turno más la tolerancia (o no tiene turno u hora de inicio). ' +
+              'No considera días no laborables',
+          },
+        },
+      },
+      PickupSummary: {
+        type: 'object',
+        description: 'Día actual (Lima). Cada alumno se cuenta una sola vez en cada indicador',
+        properties: {
+          date: { type: 'string', example: '30/11/2026', description: 'dd/mm/yyyy (Lima)' },
+          updatedAt: { type: 'string', format: 'date-time', description: 'Momento del cálculo' },
+          arrivals: { type: 'integer', example: 250, description: 'Alumnos con ingreso hoy' },
+          exits: { type: 'integer', example: 180, description: 'Alumnos con salida hoy (AUTHORIZED o MANUAL; DENIED no cuenta)' },
+          inSchool: {
+            type: 'integer',
+            example: 70,
+            description: 'Alumnos activos que siguen en el colegio: su último ingreso de hoy no tiene una salida posterior',
+          },
+          manualExits: { type: 'integer', example: 5, description: 'Alumnos con salida manual hoy (incluidos en exits)' },
         },
       },
 
@@ -1808,8 +2131,9 @@ const openapi = {
       },
       post: {
         tags: ['Pickups'],
-        summary: 'Registrar recojo de alumno',
+        summary: 'Registrar recojo de alumno (sin reconocimiento facial)',
         description:
+          'Si se envía template, o method FACE con status AUTHORIZED, responde 400: usar /api/pickups/station. ' +
           'Genera el código `RET-{yyyymmdd}-{######}` (correlativo por día). La foto se envía como archivo `photo` (multipart) ' +
           'o como `mediaId`; su vencimiento sigue `photoRetentionDays` de la configuración del colegio.',
         security: bearer,
@@ -1827,9 +2151,53 @@ const openapi = {
         },
       },
     },
+    '/api/pickups/station': {
+      post: {
+        tags: ['Pickups'],
+        summary: 'Registrar recojo de alumno desde una estación (reconocimiento facial)',
+        description:
+          'Se guarda con method FACE y status AUTHORIZED, junto con la plantilla facial si cumple los límites de aprendizaje. Si no los ' +
+          'cumple, el recojo se registra igual y templateSkipReason indica el motivo. Con learOnlyPersonnelRecognitions = true la ' +
+          'plantilla no se guarda (STAFF_ONLY). Código y foto funcionan igual que en /api/pickups.',
+        security: bearer,
+        requestBody: {
+          required: true,
+          content: { 'application/json': { schema: ref('StationPickupRequest') }, 'multipart/form-data': { schema: ref('StationPickupRequest') } },
+        },
+        responses: {
+          201: ok('Recojo registrado', ref('StationPickupCreated')),
+          400: errorResponse('Datos o plantilla inválidos, apoderado no autorizado o estación/apoderado/imagen de otro colegio'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+          404: errorResponse('Estudiante no encontrado (o de otro colegio)'),
+          415: errorResponse('La foto no es jpg, png o webp'),
+        },
+      },
+    },
 
     // ---- Staff
     '/api/staff': {
+      get: {
+        tags: ['Staff'],
+        summary: 'Listar personal (paginado)',
+        description:
+          'Personal activo ordenado por nombre: nombre, cargo, área y rostro (fecha del enrolamiento facial o "-"). ' +
+          'Un SUPERADMIN ve todos los colegios (filtro `schoolId` opcional); APP_ADMIN solo el suyo (`schoolId` se ignora).',
+        security: bearer,
+        parameters: [
+          query('name', { type: 'string' }, 'Parte del nombre (sin distinguir mayúsculas)'),
+          query('department', { type: 'string' }, 'Parte del área (sin distinguir mayúsculas)'),
+          query('shiftId', { type: 'string', format: 'uuid' }, 'Turno exacto'),
+          query('schoolId', { type: 'string', format: 'uuid' }, 'Colegio exacto (solo SUPERADMIN)'),
+          ...paginationParams,
+        ],
+        responses: {
+          200: okPage('Página de personal ordenado por nombre', ref('StaffListItem')),
+          400: errorResponse('Filtro o paginación inválidos'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+        },
+      },
       post: {
         tags: ['Staff'],
         summary: 'Crear personal',
@@ -1891,6 +2259,52 @@ const openapi = {
         },
       },
     },
+    '/api/staff/{id}': {
+      get: {
+        tags: ['Staff'],
+        summary: 'Obtener personal (SUPERADMIN / APP_ADMIN)',
+        description: 'Datos del personal y de su usuario, para llenar el formulario de edición.',
+        security: bearer,
+        parameters: [idParam],
+        responses: {
+          200: ok('Personal', ref('StaffDetail')),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Personal no encontrado (inactivo o de otro colegio)'),
+        },
+      },
+      put: {
+        tags: ['Staff'],
+        summary: 'Actualizar personal (SUPERADMIN / APP_ADMIN)',
+        security: bearer,
+        parameters: [idParam],
+        requestBody: { required: true, content: json('UpdateStaffRequest') },
+        responses: {
+          200: okId('Id del personal actualizado'),
+          400: errorResponse('Datos inválidos, documento con longitud incorrecta o intento de cambiar el colegio'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o intento de asignar el rol SUPERADMIN'),
+          404: errorResponse('Personal o turno no encontrado (o de otro colegio)'),
+          409: errorResponse('Email o documento ya registrado'),
+        },
+      },
+      delete: {
+        tags: ['Staff'],
+        summary: 'Eliminar personal (SUPERADMIN / APP_ADMIN)',
+        description:
+          'Eliminación lógica (sus marcaciones lo referencian): el personal queda inactivo, su usuario se deshabilita y se cierran sus sesiones, ' +
+          'y deja de ser tutor de sus aulas. El enrolamiento facial se conserva. No se puede eliminar el de la propia cuenta.',
+        security: bearer,
+        parameters: [idParam],
+        responses: {
+          200: okId('Id del personal eliminado'),
+          400: errorResponse('Intento de eliminar la propia cuenta'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Personal no encontrado (inactivo o de otro colegio)'),
+        },
+      },
+    },
 
     // ---- Enrollments
     '/api/enrollments': {
@@ -1898,7 +2312,8 @@ const openapi = {
         tags: ['Enrollments'],
         summary: 'Listar enrolamientos (paginado)',
         description:
-          'Del más reciente al más antiguo: nombre de la persona, fecha de enrolado, poses y plantillas aprendidas con el uso. ' +
+          'Del más reciente al más antiguo: nombre de la persona, fecha de enrolado, poses guardadas (plantillas con descriptor) y ' +
+          'plantillas aprendidas con el uso. ' +
           'Un SUPERADMIN ve todos los colegios; otro rol solo el suyo (el filtro `schoolId` se ignora).',
         security: bearer,
         parameters: [
@@ -1917,11 +2332,17 @@ const openapi = {
       post: {
         tags: ['Enrollments'],
         summary: 'Registrar enrolamiento',
+        description:
+          'Guarda el enrolamiento y sus 3 plantillas (FRONT, RIGHT, LEFT) en una sola transacción. Cada pose lleva su descriptor ' +
+          `(${DESCRIPTOR_LENGTH} números) y la calidad de la captura. Roles: SUPERADMIN, APP_ADMIN y DOOR_STAFF.`,
         security: bearer,
-        requestBody: { required: true, content: json('EnrollmentRequest') },
+        requestBody: { required: true, content: json('EnrollmentCreateRequest') },
         responses: {
           201: okId('Id del enrolamiento creado'),
-          400: errorResponse('Datos inválidos o falta el consentimiento'),
+          400: errorResponse(
+            'Datos inválidos: falta el consentimiento, person/engine inválidos, poses faltantes o repetidas, descriptor que no tiene ' +
+              `${DESCRIPTOR_LENGTH} números, calidad fuera de rango o versión de parámetros inexistente`,
+          ),
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
           404: errorResponse('Personal o apoderado no encontrado (o de otro colegio)'),
@@ -1933,6 +2354,7 @@ const openapi = {
       get: {
         tags: ['Enrollments'],
         summary: 'Obtener enrolamiento',
+        description: 'Incluye el motor, la versión de parámetros y la calidad de cada pose. Los descriptores nunca se devuelven.',
         security: bearer,
         parameters: [idParam],
         responses: {
@@ -1944,13 +2366,19 @@ const openapi = {
       },
       put: {
         tags: ['Enrollments'],
-        summary: 'Actualizar enrolamiento (SUPERADMIN / APP_ADMIN)',
+        summary: 'Reenrolar (SUPERADMIN / APP_ADMIN)',
+        description:
+          'Mismo body que POST. Reemplaza las 3 plantillas, el motor, la versión de parámetros y el consentimiento en una sola ' +
+          'transacción, y reinicia las plantillas aprendidas.',
         security: bearer,
         parameters: [idParam],
-        requestBody: { required: true, content: json('EnrollmentRequest') },
+        requestBody: { required: true, content: json('EnrollmentUpdateRequest') },
         responses: {
           200: okId('Id del enrolamiento actualizado'),
-          400: errorResponse('Datos inválidos o intento de cambiar la persona'),
+          400: errorResponse(
+            'Datos inválidos: falta el consentimiento, engine o parametersVersion, poses faltantes o repetidas, descriptor que no ' +
+              `tiene ${DESCRIPTOR_LENGTH} números, calidad fuera de rango, o person distinta a la del enrolamiento`,
+          ),
           401: unauthorized,
           403: forbidden,
           404: errorResponse('Enrolamiento no encontrado (o de otro colegio)'),
@@ -1959,7 +2387,9 @@ const openapi = {
       delete: {
         tags: ['Enrollments'],
         summary: 'Eliminar enrolamiento (SUPERADMIN / APP_ADMIN)',
-        description: 'Eliminación definitiva: la persona deja de estar enrolada.',
+        description:
+          'Eliminación definitiva, en una sola transacción: se borran el enrolamiento y sus datos asociados (las plantillas con ' +
+          'los descriptores de cada pose y las aprendidas).',
         security: bearer,
         parameters: [idParam],
         responses: {
@@ -2001,12 +2431,32 @@ const openapi = {
       },
       post: {
         tags: ['Attendance'],
-        summary: 'Registrar asistencia del personal',
+        summary: 'Registrar asistencia del personal (manual)',
+        description: 'Se guarda con source MANUAL. Si se envía template o source STATION responde 400: usar /api/attendance/station.',
         security: bearer,
         requestBody: { required: true, content: json('AttendanceRequest') },
         responses: {
           201: ok('Asistencia registrada', ref('AttendanceCreated')),
           400: errorResponse('Datos inválidos, o turno / estación de otro colegio'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+          404: errorResponse('Personal no encontrado (o de otro colegio)'),
+          409: errorResponse('El personal ya tiene una asistencia abierta o que se cruza con ese horario'),
+        },
+      },
+    },
+    '/api/attendance/station': {
+      post: {
+        tags: ['Attendance'],
+        summary: 'Registrar asistencia del personal desde una estación (reconocimiento facial)',
+        description:
+          'Se guarda con source STATION, junto con la plantilla facial si cumple los límites de aprendizaje. Si no los cumple, la ' +
+          'asistencia se registra igual y templateSkipReason indica el motivo.',
+        security: bearer,
+        requestBody: { required: true, content: json('StationAttendanceRequest') },
+        responses: {
+          201: ok('Asistencia registrada', ref('StationAttendanceCreated')),
+          400: errorResponse('Datos o plantilla inválidos, o turno / estación de otro colegio'),
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
           404: errorResponse('Personal no encontrado (o de otro colegio)'),
@@ -2319,7 +2769,7 @@ const openapi = {
     '/api/face-parameters': {
       get: {
         tags: ['Face Parameters'],
-        summary: 'Obtener la última versión de parámetros',
+        summary: 'Obtener la última versión de parámetros (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
         security: bearer,
         responses: {
           200: ok('Última versión (la de mayor "version")', ref('FaceParameters')),
@@ -2330,7 +2780,7 @@ const openapi = {
       },
       post: {
         tags: ['Face Parameters'],
-        summary: 'Crear nueva versión de parámetros',
+        summary: 'Crear nueva versión de parámetros (SUPERADMIN)',
         security: bearer,
         requestBody: { required: true, content: json('CreateFaceParametersRequest') },
         responses: {
@@ -2344,7 +2794,7 @@ const openapi = {
     '/api/face-parameters/{version}': {
       get: {
         tags: ['Face Parameters'],
-        summary: 'Obtener una versión de parámetros',
+        summary: 'Obtener una versión de parámetros (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
         security: bearer,
         parameters: [versionParam],
         responses: {
@@ -2357,7 +2807,7 @@ const openapi = {
       },
       put: {
         tags: ['Face Parameters'],
-        summary: 'Actualizar una versión de parámetros',
+        summary: 'Actualizar una versión de parámetros (SUPERADMIN)',
         security: bearer,
         parameters: [versionParam],
         requestBody: { required: true, content: json('UpdateFaceParametersRequest') },
@@ -2373,9 +2823,24 @@ const openapi = {
 
     // ---- Schedules
     '/api/schedules': {
+      get: {
+        tags: ['Schedules'],
+        summary: 'Listar horarios de un colegio (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
+        description:
+          'Horarios activos ordenados por nivel y hora de inicio (sin paginar). ' +
+          'SUPERADMIN debe enviar `schoolId`; otro rol recibe los de su colegio (`schoolId` se ignora).',
+        security: bearer,
+        parameters: [query('schoolId', { type: 'string', format: 'uuid' }, 'Obligatorio solo para SUPERADMIN')],
+        responses: {
+          200: ok('Horarios del colegio', { type: 'array', items: ref('ScheduleItem') }),
+          400: errorResponse('schoolId faltante o inválido (SUPERADMIN)'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+        },
+      },
       post: {
         tags: ['Schedules'],
-        summary: 'Crear horario',
+        summary: 'Crear horario (SUPERADMIN)',
         description: 'El horario se aplica a todas las aulas de su colegio con el mismo nivel (en la misma transacción).',
         security: bearer,
         requestBody: { required: true, content: json('CreateScheduleRequest') },
@@ -2390,7 +2855,7 @@ const openapi = {
     '/api/schedules/bulk': {
       post: {
         tags: ['Schedules'],
-        summary: 'Crear varios horarios',
+        summary: 'Crear varios horarios (SUPERADMIN)',
         description:
           'Todos o ninguno (una sola transacción). Cada horario se aplica a las aulas de su colegio con el mismo nivel.',
         security: bearer,
@@ -2455,6 +2920,41 @@ const openapi = {
           200: ok('Indicadores', ref('StationSummary')),
           401: unauthorized,
           403: forbidden,
+        },
+      },
+    },
+    '/api/dashboard/attendance-summary': {
+      get: {
+        tags: ['Dashboard'],
+        summary: 'Asistencia del personal del día (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
+        description:
+          'Cantidad de personal, ingresos, puntuales, tardanzas, pendientes y faltas de hoy (Lima) de un colegio, calculados en cada petición y sin caché. ' +
+          'SUPERADMIN debe enviar `schoolId`; otro rol recibe el suyo (`schoolId` se ignora).',
+        security: bearer,
+        parameters: [query('schoolId', { type: 'string', format: 'uuid' }, 'Obligatorio solo para SUPERADMIN')],
+        responses: {
+          200: ok('Indicadores del día', ref('AttendanceSummary')),
+          400: errorResponse('schoolId faltante o inválido (SUPERADMIN)'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+        },
+      },
+    },
+    '/api/dashboard/pickup-summary': {
+      get: {
+        tags: ['Dashboard'],
+        summary: 'Recojos del día en tiempo real (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
+        description:
+          'Ingresos, salidas, alumnos que siguen en el colegio y salidas manuales de hoy (Lima), calculados en cada petición y sin caché: ' +
+          'el front la consulta periódicamente. Un SUPERADMIN ve todos los colegios (filtro `schoolId` opcional); ' +
+          'otro rol solo el suyo (`schoolId` se ignora).',
+        security: bearer,
+        parameters: [query('schoolId', { type: 'string', format: 'uuid' }, 'Colegio exacto (solo SUPERADMIN)')],
+        responses: {
+          200: ok('Indicadores del día', ref('PickupSummary')),
+          400: errorResponse('schoolId inválido'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
         },
       },
     },

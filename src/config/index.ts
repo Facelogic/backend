@@ -42,9 +42,9 @@ export default {
     senderEmail: env.MAIL_SENDER_EMAIL || '',
     senderName: env.MAIL_SENDER_NAME || 'Facelogic',
   },
+  // Domain of the frontend panel, used to build the links sent by email. Required in production.
+  frontendUrl: env.FRONTEND_URL?.trim() || (isProduction ? '' : 'http://localhost:5173'),
   invitation: {
-    // Frontend page with the "set your password" form; the token goes in the fragment (#token=..., or #/route?token=... for a hash router)
-    acceptUrl: env.INVITATION_ACCEPT_URL || 'http://localhost:5173/establecer-contrasena',
     ttlHours: Number(env.INVITATION_TTL_HOURS) || 72,
   },
   redisUrl: env.REDIS_URL || undefined,

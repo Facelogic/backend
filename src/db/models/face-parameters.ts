@@ -50,6 +50,8 @@ export default function defineFaceParameters(sequelize: Sequelize) {
   return Object.assign(FaceParameters, {
     associate(models: Models) {
       FaceParameters.belongsTo(models.User, { foreignKey: 'createdById', as: 'createdBy' });
+      FaceParameters.hasMany(models.FaceEnrollment, { foreignKey: 'parametersVersion', as: 'enrollments' });
+      FaceParameters.hasMany(models.LearnedFaceTemplate, { foreignKey: 'parametersVersion', as: 'learnedFaceTemplates' });
     },
   });
 }

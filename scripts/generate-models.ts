@@ -85,7 +85,7 @@ for (const m of sql.matchAll(/CREATE TABLE "(\w+)" \(([\s\S]*?)\n\);/g)) {
       pk = pkm[1]!.split(',').map((c) => c.trim().replace(/"/g, ''));
       continue;
     }
-    const cm = line.match(/^"(\w+)" ("?\w+"?(?: PRECISION)?(?:\(\d+(?:,\s*\d+)?\))?)(.*)$/);
+    const cm = line.match(/^"(\w+)" ("?\w+"?(?: PRECISION)?(?:\(\d+(?:,\s*\d+)?\))?(?:\[\])?)(.*)$/);
     if (!cm) throw new Error(`Unparsed line in ${name}: ${line}`);
     const [, col, type, rest] = cm as unknown as [string, string, string, string];
     const def = rest.match(/DEFAULT (\S+)/);
@@ -127,6 +127,15 @@ const ALIASES: Record<string, string> = {
   'User.TimeEntry.recordedById': 'recordedTimeEntries',
   'User.Pickup.recordedById': 'recordedPickups',
   'User.FaceParameters.createdById': 'createdFaceParameters',
+  FaceTemplate: 'templates',
+  'FaceParameters.FaceEnrollment.parametersVersion': 'enrollments',
+  'FaceParameters.LearnedFaceTemplate.parametersVersion': 'learnedFaceTemplates',
+  'TimeEntry.LearnedFaceTemplate.attendanceId': 'learnedFaceTemplates',
+};
+// belongsTo aliases for foreign keys whose column doesn't end in "Id" (the default alias would clash with the column).
+const BELONGS_TO_ALIASES: Record<string, string> = {
+  'FaceEnrollment.parametersVersion': 'parameters',
+  'LearnedFaceTemplate.parametersVersion': 'parameters',
 };
 const kebab = (s: string) => s.replace(/([a-z])([A-Z])/g, '$1-$2').toLowerCase();
 
@@ -150,6 +159,7 @@ function jsType(c: Column) {
   if (t === 'BOOLEAN') return 'DataTypes.BOOLEAN';
   if (t === 'DOUBLE PRECISION') return 'DataTypes.DOUBLE';
   if (t === 'JSONB') return 'DataTypes.JSONB';
+  if (t === 'REAL[]') return 'DataTypes.ARRAY(DataTypes.REAL)';
   const e = enumName(c);
   if (e && enums[e]) return `DataTypes.ENUM(...${e})`;
   throw new Error(`Unknown type ${t}`);
@@ -164,6 +174,7 @@ function tsType(t: Table, c: Column) {
   if (['INTEGER', 'SERIAL', 'SMALLINT', 'DOUBLE PRECISION'].includes(type) || numericOf(c)) return 'number';
   if (type === 'BOOLEAN') return 'boolean';
   if (type === 'JSONB') return 'unknown';
+  if (type === 'REAL[]') return 'number[]';
   const e = enumName(c);
   if (e && enums[e]) return e;
   throw new Error(`Unknown type ${type}`);
@@ -255,7 +266,8 @@ for (const t of Object.values(tables)) {
   const navs: string[] = [];
   const related = new Set<string>();
   for (const f of t.fks) {
-    const as = f.col.replace(/Id$/, '');
+    const as = BELONGS_TO_ALIASES[`${t.name}.${f.col}`] ?? f.col.replace(/Id$/, '');
+    if (as === f.col) throw new Error(`${t.name}.${f.col}: add a BELONGS_TO_ALIASES entry (alias clashes with the column)`);
     assoc.push(`      ${t.name}.belongsTo(models.${f.parent}, { foreignKey: '${f.col}', as: '${as}' });`);
     navs.push(`  ${as}${REQUIRED_NAVS.has(`${t.name}.${as}`) ? '' : '?'}: NonAttribute<${f.parent}Instance>;`);
     related.add(f.parent);

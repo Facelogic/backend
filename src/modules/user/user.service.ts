@@ -104,7 +104,7 @@ export async function sendInvitation(user: UserInstance): Promise<boolean> {
         await issueInvitation(user);
         return true;
     } catch (err) {
-        console.error(`No se pudo enviar la invitación al usuario ${user.id}:`, err);
+        console.error(`[mail] No se pudo enviar la invitación al usuario ${user.id}: ${err instanceof Error ? err.message : String(err)}`, err);
         return false;
     }
 }
@@ -129,7 +129,7 @@ export async function resendInvitation(id: string, currentUser?: UserInstance): 
     try {
         await issueInvitation(user);
     } catch (err) {
-        console.error(`No se pudo enviar la invitación al usuario ${user.id}:`, err);
+        console.error(`[mail] No se pudo enviar la invitación al usuario ${user.id}: ${err instanceof Error ? err.message : String(err)}`, err);
         throw new HttpError(502, 'No se pudo enviar el correo de invitación');
     }
 }
@@ -283,6 +283,12 @@ export async function get(id: string, currentUser?: UserInstance): Promise<UserD
 // Updates only the fields present in the body; null or '' clears the optional ones.
 export async function update(id: string, input: UpdateUserInput): Promise<void> {
     const user = await findManageable(id);
+    await saveUserChanges(user, await parseUserChanges(user, input));
+}
+
+// Validates the user fields present in the body and returns the changes (empty when nothing was sent).
+// null or '' clears the optional ones. Shared by PUT /api/user/:id and PUT /api/staff/:id.
+export async function parseUserChanges(user: UserInstance, input: UpdateUserInput): Promise<Partial<UserAttributes>> {
     const changes: Partial<UserAttributes> = {};
 
     if (input.email !== undefined) {
@@ -293,6 +299,7 @@ export async function update(id: string, input: UpdateUserInput): Promise<void> 
     if (input.name !== undefined) {
         const name = String(input.name ?? '').trim();
         if (!name) throw new HttpError(400, 'El nombre es obligatorio');
+        if (name.length > 120) throw new HttpError(400, 'name debe tener como máximo 120 caracteres');
         changes.name = name;
     }
     if (input.roleId !== undefined) {
@@ -322,11 +329,14 @@ export async function update(id: string, input: UpdateUserInput): Promise<void> 
     if (document && documentTypeId && (changes.document !== undefined || changes.documentTypeId !== undefined)) {
         await checkDocumentLength(document, documentTypeId);
     }
+    return changes;
+}
 
+// Saves changes from parseUserChanges, translating constraint errors into HTTP errors.
+export async function saveUserChanges(user: UserInstance, changes: Partial<UserAttributes>, transaction?: Transaction): Promise<void> {
     if (!Object.keys(changes).length) return;
-
     try {
-        await user.update(changes);
+        await user.update(changes, { transaction });
     } catch (err) {
         if (err instanceof UniqueConstraintError) {
             const field = err.errors[0]?.path;

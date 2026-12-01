@@ -20,13 +20,22 @@ import { kindFor } from "../../helper/media.helper.ts";
 import type { PickupAttributes, PickupInstance } from "../../interfaces/models/pickup.interface.ts";
 import type { StudentInstance } from "../../interfaces/models/student.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
-import type { PickupCreated, PickupInput, PickupListFilters, PickupListItem, PickupPhotoFile } from "../../interfaces/pickup.interface.ts";
+import type {
+    PickupCreated,
+    PickupInput,
+    PickupListFilters,
+    PickupListItem,
+    PickupPhotoFile,
+    StationPickupCreated,
+    StationPickupInput,
+} from "../../interfaces/pickup.interface.ts";
 import storage from "../../services/storage/index.ts";
 import { limaCompactDate, limaDate, limaDayStart, limaIsoDate, limaTime } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { parsePagination, toPaginated, type Paginated } from "../../utils/pagination.util.ts";
 import { parseBoolean } from "../../utils/parse.util.ts";
 import { containsPattern, isUuid } from "../../utils/text.util.ts";
+import { parseTemplate, saveTemplate } from "../learned-template/learned-template.service.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_PHOTO_RETENTION_DAYS = 30;
@@ -35,8 +44,12 @@ const MAX_FUTURE_MS = 5 * 60 * 1000;
 // Methods that identify the person who picks up: a guardian sent with them must be authorized for the student.
 const IDENTIFIED_METHODS: readonly ValidationMethod[] = ['FACE', 'CODE', 'NATIONAL_ID'];
 const UNACCOMPANIED_LABEL = 'Salió solo';
+const PICKUP_PATH = '/api/pickups';
+const STATION_PATH = '/api/pickups/station';
 
 // ---- Parsing helpers
+
+const isBlank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
 
 function parseUuid(field: string, raw: unknown, required = false): string | null {
     const value = String(raw ?? '').trim();
@@ -125,11 +138,49 @@ interface ResolvedPhoto {
     uploaded: boolean; // true when this request put the object in storage (removed again if the insert fails)
 }
 
+// Method and status of the pickup. An AUTHORIZED pickup by FACE is only recorded by the station endpoint (with its
+// template); every other one (code, ID document, alone, manual, or a DENIED face) only by the general one.
+function resolveMethod(input: PickupInput, fromStation: boolean): { method: ValidationMethod; status: PickupStatus } {
+    const sentMethod = parseEnum('method', input.method, ValidationMethod);
+    const method = sentMethod ?? (fromStation ? 'FACE' : null);
+    if (!method) throw new HttpError(400, `method es obligatorio (${ValidationMethod.join(', ')})`);
+    const status = parseEnum('status', input.status, PickupStatus) ?? (method === 'MANUAL' ? 'MANUAL' : 'AUTHORIZED');
+
+    const isRecognition = method === 'FACE' && status === 'AUTHORIZED';
+    if (isRecognition !== fromStation) {
+        throw new HttpError(400, `Un retiro ${status} con method ${method} se registra en POST ${fromStation ? PICKUP_PATH : STATION_PATH}`);
+    }
+    return { method, status };
+}
+
+// POST /api/pickups: any pickup except an AUTHORIZED one by FACE; it has no template.
+export async function create(input: PickupInput, photoFile: PickupPhotoFile | null, currentUser?: UserInstance): Promise<PickupCreated> {
+    if (!isBlank(input.template)) throw new HttpError(400, `template solo se acepta en POST ${STATION_PATH}`);
+    const { templateId: _id, templateSkipReason: _reason, ...created } = await record(input, photoFile, false, currentUser);
+    return created;
+}
+
+// POST /api/pickups/station: pickup AUTHORIZED by FACE at a station; stationId, guardianId and `template` are required.
+// The template is saved in the same transaction when it meets the learning limits (otherwise the pickup is recorded
+// anyway and templateSkipReason says why).
+export async function createFromStation(
+    input: StationPickupInput,
+    photoFile: PickupPhotoFile | null,
+    currentUser?: UserInstance,
+): Promise<StationPickupCreated> {
+    return record(input, photoFile, true, currentUser);
+}
+
 // Records a pickup (exit) of a student.
 // Required: studentId, method (and schoolId for SUPERADMIN). pickedUpBy defaults to the guardian's name
 // (or "Salió solo" for UNACCOMPANIED). Photo: a multipart `photo` file or `mediaId` (image uploaded via /api/media).
 // With guardianNotified = true an EXIT notification is recorded for every guardian that receives notifications.
-export async function create(input: PickupInput, photoFile: PickupPhotoFile | null, currentUser?: UserInstance): Promise<PickupCreated> {
+async function record(
+    input: PickupInput,
+    photoFile: PickupPhotoFile | null,
+    fromStation: boolean,
+    currentUser?: UserInstance,
+): Promise<StationPickupCreated> {
     if (!currentUser) throw new HttpError(401, 'No autenticado');
 
     const studentId = parseUuid('studentId', input.studentId, true)!;
@@ -142,22 +193,20 @@ export async function create(input: PickupInput, photoFile: PickupPhotoFile | nu
         : resolveSchoolId(currentUser);
     if (student.schoolId !== schoolId) throw new HttpError(404, 'Estudiante no encontrado');
 
-    const stationId = parseUuid('stationId', input.stationId);
+    const stationId = parseUuid('stationId', input.stationId, fromStation);
     if (stationId) {
         const station = await Station.findByPk(stationId, { attributes: ['id', 'schoolId'] });
         if (!station || station.schoolId !== schoolId) throw new HttpError(400, 'Estación no encontrada en el colegio');
     }
 
-    const method = parseEnum('method', input.method, ValidationMethod);
-    if (!method) throw new HttpError(400, `method es obligatorio (${ValidationMethod.join(', ')})`);
-    const status = parseEnum('status', input.status, PickupStatus) ?? (method === 'MANUAL' ? 'MANUAL' : 'AUTHORIZED');
-    const manualReason = parseText('manualReason', input.manualReason, 160);
+    const { method, status } = resolveMethod(input, fromStation);
+    const manualReason = fromStation ? null : parseText('manualReason', input.manualReason, 160);
     if (status === 'MANUAL' && !manualReason) throw new HttpError(400, 'manualReason es obligatorio para un retiro manual');
     if (method === 'UNACCOMPANIED' && status === 'AUTHORIZED' && !student.canLeaveAlone) {
         throw new HttpError(400, 'El estudiante no está autorizado a salir solo');
     }
 
-    const guardianId = parseUuid('guardianId', input.guardianId);
+    const guardianId = parseUuid('guardianId', input.guardianId, fromStation);
     let guardianName: string | null = null;
     if (guardianId) {
         const guardian = await Guardian.findByPk(guardianId, { attributes: ['id', 'schoolId', 'name'] });
@@ -183,6 +232,9 @@ export async function create(input: PickupInput, photoFile: PickupPhotoFile | nu
     const guardianNotified = input.guardianNotified === undefined || input.guardianNotified === ''
         ? false
         : parseBoolean('guardianNotified', input.guardianNotified);
+
+    const template = fromStation ? await parseTemplate(input.template, { kind: 'GUARDIAN', id: guardianId! }, occurredAt) : null;
+    if (fromStation && !template) throw new HttpError(400, 'template es obligatorio');
 
     // Photo: uploaded file or an existing media of the same school.
     const pickupId = crypto.randomUUID();
@@ -240,6 +292,8 @@ export async function create(input: PickupInput, photoFile: PickupPhotoFile | nu
                 photosExpireAt: photo ? new Date(occurredAt.getTime() + retentionDays * DAY_MS) : null,
             }, { transaction });
 
+            const saved = await saveTemplate(template, { schoolId, stationId, pickupId }, transaction);
+
             if (photo) {
                 await PickupPhoto.create({
                     pickupId,
@@ -266,7 +320,7 @@ export async function create(input: PickupInput, photoFile: PickupPhotoFile | nu
                 })), { transaction });
             }
 
-            return { id: pickupId, code, photoType: photo ? photoType : null, notifiedGuardians: uniqueRecipients.length };
+            return { id: pickupId, code, photoType: photo ? photoType : null, notifiedGuardians: uniqueRecipients.length, ...saved };
         });
     } catch (err) {
         if (photo?.uploaded) await storage.remove(photo.storageKey).catch(() => undefined);

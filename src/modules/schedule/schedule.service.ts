@@ -1,5 +1,7 @@
 import { LevelType, PhotoServiceStatus } from "../../db/models/enums.ts";
 import { Schedule, sequelize } from "../../db/models/index.ts";
+import { resolveSchoolId } from "../../helper/school-scope.helper.ts";
+import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import type { ScheduleAttributes, ScheduleInstance } from "../../interfaces/models/schedule.interface.ts";
 import type { SchoolInstance } from "../../interfaces/models/school.interface.ts";
 import type { ScheduleInput, ScheduleItem, SchoolScheduleInput } from "../../interfaces/schedule.interface.ts";
@@ -17,6 +19,17 @@ export function toItem(schedule: ScheduleInstance): ScheduleItem {
         startTime: schedule.startTime.slice(0, 5),
         endTime: schedule.endTime.slice(0, 5),
     };
+}
+
+// Active schedules of one school, by level and start time (not paginated: a school has only a few).
+// A SUPERADMIN must send schoolId; any other role gets its own school (schoolId is ignored).
+export async function list(schoolIdParam: unknown, currentUser?: UserInstance): Promise<ScheduleItem[]> {
+    const schoolId = resolveSchoolId(currentUser, schoolIdParam);
+    const schedules = await Schedule.findAll({
+        where: { schoolId, status: 1 },
+        order: [['level', 'ASC'], ['startTime', 'ASC'], ['id', 'ASC']],
+    });
+    return schedules.map((schedule) => toItem(schedule));
 }
 
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;

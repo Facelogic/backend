@@ -1,6 +1,6 @@
-import { ForeignKeyConstraintError, Op, type WhereOptions } from "sequelize";
+import { ForeignKeyConstraintError, Op, type Transaction, type WhereOptions } from "sequelize";
 import { TimeEntrySource } from "../../db/models/enums.ts";
-import { Shift, Staff, Station, TimeEntry, User } from "../../db/models/index.ts";
+import { sequelize, Shift, Staff, Station, TimeEntry, User } from "../../db/models/index.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import {
     ATTENDANCE_STATUS_LABELS,
@@ -9,6 +9,8 @@ import {
     type AttendanceInput,
     type AttendanceListFilters,
     type AttendanceListItem,
+    type StationAttendanceCreated,
+    type StationAttendanceInput,
 } from "../../interfaces/attendance.interface.ts";
 import type { ShiftInstance } from "../../interfaces/models/shift.interface.ts";
 import type { TimeEntryAttributes, TimeEntryInstance } from "../../interfaces/models/time-entry.interface.ts";
@@ -18,10 +20,13 @@ import HttpError from "../../utils/http-error.ts";
 import { parsePagination, toPaginated, type Paginated } from "../../utils/pagination.util.ts";
 import { parseBoolean } from "../../utils/parse.util.ts";
 import { containsPattern, isUuid } from "../../utils/text.util.ts";
+import { parseTemplate, saveTemplate } from "../learned-template/learned-template.service.ts";
 
 const MINUTE_MS = 60 * 1000;
 const MAX_FUTURE_MS = 5 * MINUTE_MS; // clock skew tolerated for timestamps sent by a station
 const MAX_ENTRY_MS = 24 * 60 * MINUTE_MS;
+const MANUAL_PATH = '/api/attendance';
+const STATION_PATH = '/api/attendance/station';
 
 const isBlank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
 const minutesBetween = (from: Date, to: Date) => Math.floor((to.getTime() - from.getTime()) / MINUTE_MS);
@@ -124,14 +129,17 @@ const hhmm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2
 
 // ---- Create
 
-// Records an attendance entry of a staff member of the school.
+// The endpoint sets the source; a different one in the body is rejected instead of being recorded wrongly.
+function checkSource(raw: unknown, expected: TimeEntrySource, otherPath: string): void {
+    const source = parseEnum('source', raw, TimeEntrySource);
+    if (source && source !== expected) throw new HttpError(400, `Una asistencia con source ${source} se registra en POST ${otherPath}`);
+}
+
+// Validations shared by the manual and the station attendance.
 // Required: staffId and shiftId (and schoolId for SUPERADMIN, or it uses the school of the staff member's user). The shift is
 // the one chosen when recording the attendance (not tied to the staff member); lateness, worked time and overtime
-// are computed from it. clockInAt defaults to now; clockOutAt is optional. source defaults to STATION when
-// stationId is sent, MANUAL otherwise; MANUAL needs manualReason.
-export async function create(input: AttendanceInput, currentUser?: UserInstance): Promise<AttendanceCreated> {
-    if (!currentUser) throw new HttpError(401, 'No autenticado');
-
+// are computed from it. clockInAt defaults to now; clockOutAt is optional.
+async function prepareEntry(input: AttendanceInput | StationAttendanceInput, stationRequired: boolean, currentUser: UserInstance) {
     const staffId = parseUuid('staffId', input.staffId, true)!;
     const staff = await Staff.findByPk(staffId, {
         attributes: ['id', 'active'],
@@ -148,17 +156,13 @@ export async function create(input: AttendanceInput, currentUser?: UserInstance)
     const shift = await Shift.findByPk(shiftId);
     if (!shift || shift.schoolId !== schoolId) throw new HttpError(400, 'Turno no encontrado en el colegio');
 
-    const stationId = parseUuid('stationId', input.stationId);
+    const stationId = parseUuid('stationId', input.stationId, stationRequired);
     if (stationId) {
         const station = await Station.findByPk(stationId, { attributes: ['id', 'schoolId'] });
         if (!station || station.schoolId !== schoolId) throw new HttpError(400, 'Estación no encontrada en el colegio');
     }
 
-    const source = parseEnum('source', input.source, TimeEntrySource) ?? (stationId ? 'STATION' : 'MANUAL');
-    const manualReason = parseText('manualReason', input.manualReason, 120);
-    if (source === 'MANUAL' && !manualReason) throw new HttpError(400, 'manualReason es obligatorio para un registro manual');
     const remarks = parseText('remarks', input.remarks, 300);
-    const confidence = parseConfidence(input.confidence);
 
     const clockInAt = parseInstant('clockInAt', input.clockInAt) ?? new Date();
     const clockOutAt = parseInstant('clockOutAt', input.clockOutAt);
@@ -167,6 +171,18 @@ export async function create(input: AttendanceInput, currentUser?: UserInstance)
         if (clockOutAt.getTime() - clockInAt.getTime() > MAX_ENTRY_MS) throw new HttpError(400, 'Una asistencia no puede durar más de 24 horas');
     }
 
+    return { schoolId, staffId, shift, stationId, remarks, clockInAt, clockOutAt };
+}
+
+type PreparedEntry = Awaited<ReturnType<typeof prepareEntry>>;
+
+// Inserts the entry; `afterInsert` runs in the same transaction and its result is added to the response.
+async function insertEntry<T extends object>(
+    { schoolId, staffId, shift, stationId, remarks, clockInAt, clockOutAt }: PreparedEntry,
+    sourceValues: Pick<TimeEntryAttributes, 'source' | 'manualReason' | 'confidence'>,
+    currentUser: UserInstance,
+    afterInsert: (attendanceId: string, transaction: Transaction) => Promise<T>,
+): Promise<AttendanceCreated & T> {
     // No overlap with another entry of the same person (an open entry counts until it is closed).
     const overlap = await TimeEntry.findOne({
         where: {
@@ -182,27 +198,57 @@ export async function create(input: AttendanceInput, currentUser?: UserInstance)
     const times = computeTimes(shift, date, clockInAt, clockOutAt);
 
     try {
-        const entry = await TimeEntry.create({
-            schoolId,
-            staffId,
-            stationId,
-            date,
-            clockInAt,
-            clockOutAt,
-            shiftId: shift.id,
-            shiftName: shift.name,
-            ...times,
-            source,
-            manualReason,
-            remarks,
-            confidence,
-            recordedById: currentUser.id,
+        return await sequelize.transaction(async (transaction) => {
+            const entry = await TimeEntry.create({
+                schoolId,
+                staffId,
+                stationId,
+                date,
+                clockInAt,
+                clockOutAt,
+                shiftId: shift.id,
+                shiftName: shift.name,
+                ...times,
+                ...sourceValues,
+                remarks,
+                recordedById: currentUser.id,
+            }, { transaction });
+            const extra = await afterInsert(entry.id, transaction);
+            return { id: entry.id, ...times, status: statusOf(entry), ...extra };
         });
-        return { id: entry.id, ...times, status: statusOf(entry) };
     } catch (err) {
         if (err instanceof ForeignKeyConstraintError) throw new HttpError(400, 'Colegio, personal, turno o estación no encontrado');
         throw err;
     }
+}
+
+// POST /api/attendance: manual entry (source MANUAL); manualReason is required.
+export async function create(input: AttendanceInput, currentUser?: UserInstance): Promise<AttendanceCreated> {
+    if (!currentUser) throw new HttpError(401, 'No autenticado');
+    checkSource(input.source, 'MANUAL', STATION_PATH);
+    if (!isBlank(input.template)) throw new HttpError(400, `template solo se acepta en POST ${STATION_PATH}`);
+    const manualReason = parseText('manualReason', input.manualReason, 120);
+    if (!manualReason) throw new HttpError(400, 'manualReason es obligatorio para un registro manual');
+
+    const entry = await prepareEntry(input, false, currentUser);
+    return insertEntry(entry, { source: 'MANUAL', manualReason, confidence: null }, currentUser, async () => ({}));
+}
+
+// POST /api/attendance/station: entry recorded by a station through face recognition (source STATION); stationId and
+// `template` are required. The template is saved in the same transaction when it meets the learning limits (otherwise
+// the attendance is recorded anyway and templateSkipReason says why).
+export async function createFromStation(input: StationAttendanceInput, currentUser?: UserInstance): Promise<StationAttendanceCreated> {
+    if (!currentUser) throw new HttpError(401, 'No autenticado');
+    checkSource(input.source, 'STATION', MANUAL_PATH);
+
+    const entry = await prepareEntry(input, true, currentUser);
+    const { schoolId, staffId, stationId, clockInAt } = entry;
+    const confidence = parseConfidence(input.confidence);
+    const template = await parseTemplate(input.template, { kind: 'STAFF', id: staffId }, clockInAt);
+    if (!template) throw new HttpError(400, 'template es obligatorio');
+
+    return insertEntry(entry, { source: 'STATION', manualReason: null, confidence }, currentUser, (attendanceId, transaction) =>
+        saveTemplate(template, { schoolId, stationId, attendanceId }, transaction));
 }
 
 // ---- List

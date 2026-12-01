@@ -45,6 +45,9 @@ export type CodeIssuer = (typeof CodeIssuer)[number];
 export const ReportType = ['ATTENDANCE', 'PICKUPS'] as const;
 export type ReportType = (typeof ReportType)[number];
 
+export const FacePose = ['FRONT', 'RIGHT', 'LEFT'] as const;
+export type FacePose = (typeof FacePose)[number];
+
 // App-level enums (no DB enum type): role codes ("Role"."code") and "Schedule"."level".
 
 export const RoleFlag = ['SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'] as const;

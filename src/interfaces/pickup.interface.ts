@@ -1,5 +1,6 @@
 import type { PhotoType, PickupStatus, ValidationMethod } from "../db/models/enums.ts";
 import type { PaginationQuery } from "../utils/pagination.util.ts";
+import type { LearnedTemplateResult } from "./learned-template.interface.ts";
 
 // Item of GET /api/pickups.
 export interface PickupListItem {
@@ -36,7 +37,12 @@ export interface PickupInput {
     mediaId?: unknown; // photo already uploaded through /api/media
     photoType?: unknown;
     guardianNotified?: unknown;
+    template?: unknown; // rejected: only POST /api/pickups/station takes it
 }
+
+// Body of POST /api/pickups/station (JSON or multipart/form-data): stationId, guardianId and template (LearnedTemplateInput,
+// JSON text in multipart) are required; method and status are optional (only FACE / AUTHORIZED); manualReason is not used.
+export type StationPickupInput = Omit<PickupInput, 'manualReason'>;
 
 // Photo file received in the multipart body.
 export interface PickupPhotoFile {
@@ -52,6 +58,9 @@ export interface PickupCreated {
     photoType: PhotoType | null;
     notifiedGuardians: number;
 }
+
+// Response of POST /api/pickups/station.
+export interface StationPickupCreated extends PickupCreated, LearnedTemplateResult {}
 
 // Query string of GET /api/pickups; every filter is optional.
 export interface PickupListFilters extends PaginationQuery {

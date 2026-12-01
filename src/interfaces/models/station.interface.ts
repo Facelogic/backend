@@ -2,6 +2,7 @@
 import type { Model, NonAttribute, Optional } from 'sequelize';
 import type { StationStatus } from '../../constants/station-status.ts';
 import type { ArrivalInstance } from './arrival.interface.ts';
+import type { LearnedFaceTemplateInstance } from './learned-face-template.interface.ts';
 import type { MediaInstance } from './media.interface.ts';
 import type { PickupInstance } from './pickup.interface.ts';
 import type { SchoolInstance } from './school.interface.ts';
@@ -24,6 +25,7 @@ export type StationCreationAttributes = Optional<StationAttributes, 'id' | 'vers
 export interface StationInstance extends Model<StationAttributes, StationCreationAttributes>, StationAttributes {
   school?: NonAttribute<SchoolInstance>;
   timeEntries?: NonAttribute<TimeEntryInstance[]>;
+  learnedFaceTemplates?: NonAttribute<LearnedFaceTemplateInstance[]>;
   arrivals?: NonAttribute<ArrivalInstance[]>;
   pickups?: NonAttribute<PickupInstance[]>;
   media?: NonAttribute<MediaInstance[]>;

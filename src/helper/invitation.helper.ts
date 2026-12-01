@@ -5,21 +5,15 @@ import type { UserInstance } from '../interfaces/models/user.interface.ts';
 import { sendInvitationEmail } from '../services/mail/index.ts';
 import { generateToken, hashToken } from './auth.helper.ts';
 
-// Link to the frontend "set password" form, with the raw token in the fragment.
+// Frontend page where an invited user sets its password and activates the account.
+const ACTIVATE_PATH = '/activar';
+
+// Link of the invitation email: <FRONTEND_URL>/activar#token=<token>
 // Browsers never send the fragment to a server, so the token stays out of server logs and Referer headers.
-// - History router (no # in the URL):  .../establecer-contrasena#token=...
-// - Hash router (#/route in the URL):   .../#/establecer-contrasena?token=... (the router reads it as a query param)
 export function buildAcceptUrl(token: string): string {
-  const url = new URL(config.invitation.acceptUrl);
-  const hash = url.hash.slice(1);
-  if (!hash) {
-    url.hash = new URLSearchParams({ token }).toString();
-    return url.toString();
-  }
-  const [route, query = ''] = hash.split(/\?(.*)/s);
-  const params = new URLSearchParams(query);
-  params.set('token', token);
-  url.hash = `${route}?${params.toString()}`;
+  if (!config.frontendUrl) throw new Error('FRONTEND_URL no está configurado');
+  const url = new URL(ACTIVATE_PATH, config.frontendUrl);
+  url.hash = new URLSearchParams({ token }).toString();
   return url.toString();
 }
 
@@ -28,6 +22,8 @@ export function buildAcceptUrl(token: string): string {
 export async function issueInvitation(user: UserInstance): Promise<void> {
   const { ttlHours } = config.invitation;
   const token = generateToken();
+  // Built first: a missing or invalid FRONTEND_URL must not discard the pending invitation.
+  const acceptUrl = buildAcceptUrl(token);
 
   await Invitation.destroy({ where: { userId: user.id, usedAt: { [Op.is]: null } } });
   await Invitation.create({
@@ -46,7 +42,7 @@ export async function issueInvitation(user: UserInstance): Promise<void> {
     email: user.email,
     roleName: role?.name ?? null,
     schoolName: school?.name ?? null,
-    acceptUrl: buildAcceptUrl(token),
+    acceptUrl,
     expiresInHours: ttlHours,
   });
 }

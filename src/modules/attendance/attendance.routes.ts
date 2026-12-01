@@ -8,6 +8,7 @@ const router = Router();
 router.use(authenticate, authorize('SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'));
 
 router.get('/', controller.list);
-router.post('/', controller.create);
+router.post('/', controller.create); // manual
+router.post('/station', controller.createFromStation); // face recognition, with its template
 
 export default router;

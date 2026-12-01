@@ -10,6 +10,11 @@ export async function list(req: Request, res: Response) {
     res.status(200).json({ status: true, data: items, pagination });
 }
 
+export async function createFromStation(req: Request, res: Response) {
+    const created = await attendanceService.createFromStation(req.body ?? {}, req.user);
+    res.status(201).json({ status: true, data: created });
+}
+
 export async function create(req: Request, res: Response) {
     const created = await attendanceService.create(req.body ?? {}, req.user);
     res.status(201).json({ status: true, data: created });

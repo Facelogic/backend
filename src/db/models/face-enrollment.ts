@@ -16,6 +16,9 @@ export default function defineFaceEnrollment(sequelize: Sequelize) {
       consentAt: { type: DataTypes.DATE(3), allowNull: false },
       learnedTemplates: { type: DataTypes.INTEGER, defaultValue: 0, allowNull: false },
       lastTemplateAt: DataTypes.DATE(3),
+      engineName: DataTypes.STRING(40),
+      engineVersion: DataTypes.STRING(20),
+      parametersVersion: DataTypes.INTEGER,
     },
     { tableName: 'FaceEnrollment', createdAt: false },
   );
@@ -25,6 +28,9 @@ export default function defineFaceEnrollment(sequelize: Sequelize) {
       FaceEnrollment.belongsTo(models.School, { foreignKey: 'schoolId', as: 'school' });
       FaceEnrollment.belongsTo(models.Staff, { foreignKey: 'staffId', as: 'staff' });
       FaceEnrollment.belongsTo(models.Guardian, { foreignKey: 'guardianId', as: 'guardian' });
+      FaceEnrollment.belongsTo(models.FaceParameters, { foreignKey: 'parametersVersion', as: 'parameters' });
+      FaceEnrollment.hasMany(models.FaceTemplate, { foreignKey: 'faceEnrollmentId', as: 'templates' });
+      FaceEnrollment.hasMany(models.LearnedFaceTemplate, { foreignKey: 'faceEnrollmentId', as: 'learnedFaceTemplates' });
     },
   });
 }

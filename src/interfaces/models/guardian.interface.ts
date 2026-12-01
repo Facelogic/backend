@@ -3,6 +3,7 @@ import type { Model, NonAttribute, Optional } from 'sequelize';
 import type { AppStatus } from '../../db/models/enums.ts';
 import type { AuthorizationInstance } from './authorization.interface.ts';
 import type { FaceEnrollmentInstance } from './face-enrollment.interface.ts';
+import type { LearnedFaceTemplateInstance } from './learned-face-template.interface.ts';
 import type { NotificationInstance } from './notification.interface.ts';
 import type { PickupInstance } from './pickup.interface.ts';
 import type { PickupCodeInstance } from './pickup-code.interface.ts';
@@ -29,6 +30,7 @@ export interface GuardianInstance extends Model<GuardianAttributes, GuardianCrea
   school?: NonAttribute<SchoolInstance>;
   authorizations?: NonAttribute<AuthorizationInstance[]>;
   faceEnrollment?: NonAttribute<FaceEnrollmentInstance>;
+  learnedFaceTemplates?: NonAttribute<LearnedFaceTemplateInstance[]>;
   pickups?: NonAttribute<PickupInstance[]>;
   notifications?: NonAttribute<NotificationInstance[]>;
   requestedPickupCodes?: NonAttribute<PickupCodeInstance[]>;

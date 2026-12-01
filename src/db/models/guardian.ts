@@ -27,6 +27,7 @@ export default function defineGuardian(sequelize: Sequelize) {
       Guardian.belongsTo(models.School, { foreignKey: 'schoolId', as: 'school' });
       Guardian.hasMany(models.Authorization, { foreignKey: 'guardianId', as: 'authorizations' });
       Guardian.hasOne(models.FaceEnrollment, { foreignKey: 'guardianId', as: 'faceEnrollment' });
+      Guardian.hasMany(models.LearnedFaceTemplate, { foreignKey: 'guardianId', as: 'learnedFaceTemplates' });
       Guardian.hasMany(models.Pickup, { foreignKey: 'guardianId', as: 'pickups' });
       Guardian.hasMany(models.Notification, { foreignKey: 'guardianId', as: 'notifications' });
       Guardian.hasMany(models.PickupCode, { foreignKey: 'requestedById', as: 'requestedPickupCodes' });

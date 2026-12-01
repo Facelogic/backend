@@ -37,6 +37,7 @@ export default function defineTimeEntry(sequelize: Sequelize) {
       TimeEntry.belongsTo(models.Station, { foreignKey: 'stationId', as: 'station' });
       TimeEntry.belongsTo(models.Shift, { foreignKey: 'shiftId', as: 'shift' });
       TimeEntry.belongsTo(models.User, { foreignKey: 'recordedById', as: 'recordedBy' });
+      TimeEntry.hasMany(models.LearnedFaceTemplate, { foreignKey: 'attendanceId', as: 'learnedFaceTemplates' });
     },
   });
 }
