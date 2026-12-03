@@ -7,6 +7,9 @@ const router = Router();
 // Simple list (id + name) of the session's school; any school role. Declared before the SUPERADMIN-only guard.
 router.get('/simple', authenticate, authorize('SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'), controller.listSimple);
 
+// Change the station PIN: SUPERADMIN (any station) or APP_ADMIN (stations of their school, checked in the service).
+router.patch('/:id/pin', authenticate, authorize('SUPERADMIN', 'APP_ADMIN'), controller.changePin);
+
 // Stations are managed from the provider console (superadmin).
 router.use(authenticate, authorize('SUPERADMIN'));
 

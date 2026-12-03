@@ -65,7 +65,8 @@ const STATION_COUNTS = [
     ],
 ] as const;
 
-function toItem(school: SchoolInstance): SchoolItem {
+// `scheduleContext` lets the schedules show IN_PROGRESS (see scheduleService.statusContext).
+function toItem(school: SchoolInstance, scheduleContext?: scheduleService.ScheduleStatusContext): SchoolItem {
     return {
         id: school.id,
         slug: school.slug,
@@ -87,7 +88,7 @@ function toItem(school: SchoolInstance): SchoolItem {
         createdDate: formattedDate(school.createdAt),
         stationCount: Number(school.get('stationCount') ?? 0),
         totalStationCount: Number(school.get('totalStationCount') ?? 0),
-        ...(school.schedules && { schedules: school.schedules.map(scheduleService.toItem) }),
+        ...(school.schedules && { schedules: school.schedules.map((schedule) => scheduleService.toItem(schedule, scheduleContext)) }),
     };
 }
 
@@ -148,8 +149,10 @@ function handleWriteError(err: unknown): never {
     throw new HttpError(500, (err as Error).message);
 }
 
-// Loads the school with its active schedules (status 1), ordered by level.
+// Loads the school with its active schedules (status 1), ordered by level. Expired temporary schedules are
+// set to INACTIVE first so they don't show up.
 async function findById(id: string) {
+    if (isUuid(id)) await scheduleService.expireTemporary(id);
     const school = isUuid(id)
         ? await School.findByPk(id, {
               attributes: { include: [...STATION_COUNTS] },
@@ -229,7 +232,8 @@ export async function listSimple(): Promise<SchoolOption[]> {
 }
 
 export async function get(id: string): Promise<SchoolItem> {
-    return toItem(await findById(id));
+    const school = await findById(id);
+    return toItem(school, await scheduleService.statusContext(school.id));
 }
 
 // The slug is derived from the name when it isn't sent.

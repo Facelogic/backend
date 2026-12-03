@@ -18,8 +18,13 @@ export async function get(req: Request<{ id: string }>, res: Response) {
 }
 
 export async function create(req: Request, res: Response) {
-    const id = await stationService.create(req.body ?? {});
-    res.status(201).json({ status: true, data: id });
+    const created = await stationService.create(req.body ?? {});
+    res.status(201).json({ status: true, data: created });
+}
+
+export async function changePin(req: Request<{ id: string }>, res: Response) {
+    await stationService.changePin(req.params.id, req.body ?? {}, req.user);
+    res.status(200).json({ status: true, data: req.params.id });
 }
 
 export async function update(req: Request<{ id: string }>, res: Response) {

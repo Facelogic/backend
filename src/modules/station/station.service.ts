@@ -1,17 +1,23 @@
+import crypto from "node:crypto";
 import { parsePagination, toPaginated, type Paginated } from "../../utils/pagination.util.ts";
 import { ForeignKeyConstraintError, Op, UniqueConstraintError, type WhereOptions } from "sequelize";
 import { StationStatus } from "../../constants/station-status.ts";
 import { School, Station } from "../../db/models/index.ts";
 import type { StationAttributes, StationCreationAttributes, StationInstance } from "../../interfaces/models/station.interface.ts";
-import type { StationInput, StationItem, StationListFilters, StationListItem, StationSimpleItem, StationStatusInput } from "../../interfaces/station.interface.ts";
+import type { StationCreated, StationInput, StationItem, StationListFilters, StationListItem, StationPinInput, StationSimpleItem, StationStatusInput } from "../../interfaces/station.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
-import { resolveSchoolId } from "../../helper/school-scope.helper.ts";
+import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import { dateOrEmpty, statusLabel, textOrEmpty, type ExportRow } from "../../helper/export.helper.ts";
 import { formattedDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
+import { hashPassword } from "../../utils/password.ts";
 import { containsPattern, isUuid } from "../../utils/text.util.ts";
 
-type StationChanges = Partial<Omit<StationAttributes, 'id' | 'createdAt'>>;
+type StationChanges = Partial<Omit<StationAttributes, 'id' | 'createdAt' | 'pinHash'>>;
+
+// The station PIN: exactly 6 digits. Only its scrypt hash is stored ("pinHash"); the PIN is shown once, on create.
+const PIN_PATTERN = /^\d{6}$/;
+const generatePin = () => crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
 
 // Text columns: max length = column size.
 const TEXT_FIELDS = {
@@ -154,16 +160,32 @@ export async function get(id: string): Promise<StationItem> {
     return toItem(await findById(id));
 }
 
-// New stations always start ACTIVE; a "status" in the body is ignored.
-export async function create(input: StationInput): Promise<string> {
+// New stations always start ACTIVE; a "status" in the body is ignored. The PIN is always generated here (a "pin" in
+// the body is ignored) and returned in plain text only in this response: afterwards it can be changed, never read.
+export async function create(input: StationInput): Promise<StationCreated> {
     const data = parseInput({ ...input, status: undefined }, false);
     data.status = StationStatus.ACTIVE;
+    const pin = generatePin();
     try {
-        const station = await Station.create(data as StationCreationAttributes);
-        return station.id;
+        const station = await Station.create({ ...data, pinHash: await hashPassword(pin) } as StationCreationAttributes);
+        return { id: station.id, pin };
     } catch (err) {
         handleWriteError(err);
     }
+}
+
+// Sets a new PIN (6 digits). SUPERADMIN: any station. APP_ADMIN: only stations of their school; one from another
+// school answers 404, as if it did not exist. The new PIN is not returned.
+export async function changePin(id: string, input: StationPinInput, currentUser?: UserInstance): Promise<void> {
+    if (!currentUser) throw new HttpError(401, 'No autenticado');
+    const pin = typeof input.pin === 'number' ? '' : String(input.pin ?? '').trim();
+    if (!PIN_PATTERN.test(pin)) throw new HttpError(400, 'pin debe tener exactamente 6 dígitos numéricos');
+
+    const station = isUuid(id) ? await Station.findByPk(id, { attributes: ['id', 'schoolId'] }) : null;
+    if (!station || (!isSuperadmin(currentUser) && station.schoolId !== currentUser.schoolId)) {
+        throw new HttpError(404, 'Estación no encontrada');
+    }
+    await station.update({ pinHash: await hashPassword(pin) });
 }
 
 export async function update(id: string, input: StationInput): Promise<void> {

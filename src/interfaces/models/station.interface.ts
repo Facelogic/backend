@@ -17,10 +17,11 @@ export interface StationAttributes {
   serialNumber: string | null;
   lastSyncAt: Date | null;
   status: StationStatus;
+  pinHash: string | null;
   createdAt: Date;
 }
 
-export type StationCreationAttributes = Optional<StationAttributes, 'id' | 'version' | 'serialNumber' | 'lastSyncAt' | 'status' | 'createdAt'>;
+export type StationCreationAttributes = Optional<StationAttributes, 'id' | 'version' | 'serialNumber' | 'lastSyncAt' | 'status' | 'pinHash' | 'createdAt'>;
 
 export interface StationInstance extends Model<StationAttributes, StationCreationAttributes>, StationAttributes {
   school?: NonAttribute<SchoolInstance>;

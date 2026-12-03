@@ -24,10 +24,11 @@ export interface SchoolSettingsAttributes {
   allowNationalId: boolean;
   notificationShowsValidation: boolean;
   notificationShowsPhoto: boolean;
+  pickupTime: number;
   updatedAt: Date;
 }
 
-export type SchoolSettingsCreationAttributes = Optional<SchoolSettingsAttributes, 'photoOnlyWithConsent' | 'flagUnopened' | 'unopenedMinutes' | 'disputeButtonEnabled' | 'photoRetentionDays' | 'reminderEnabled' | 'reminderMinutes' | 'reminderRepeats' | 'reminderIntervalMin' | 'codeEnabled' | 'codeValidity' | 'codesPerStudentPerDay' | 'codeIssuer' | 'attemptsBeforeLock' | 'validateFaceOnArrival' | 'notifyArrival' | 'allowNationalId' | 'notificationShowsValidation' | 'notificationShowsPhoto' | 'updatedAt'>;
+export type SchoolSettingsCreationAttributes = Optional<SchoolSettingsAttributes, 'photoOnlyWithConsent' | 'flagUnopened' | 'unopenedMinutes' | 'disputeButtonEnabled' | 'photoRetentionDays' | 'reminderEnabled' | 'reminderMinutes' | 'reminderRepeats' | 'reminderIntervalMin' | 'codeEnabled' | 'codeValidity' | 'codesPerStudentPerDay' | 'codeIssuer' | 'attemptsBeforeLock' | 'validateFaceOnArrival' | 'notifyArrival' | 'allowNationalId' | 'notificationShowsValidation' | 'notificationShowsPhoto' | 'pickupTime' | 'updatedAt'>;
 
 export interface SchoolSettingsInstance extends Model<SchoolSettingsAttributes, SchoolSettingsCreationAttributes>, SchoolSettingsAttributes {
   school?: NonAttribute<SchoolInstance>;

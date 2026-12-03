@@ -183,6 +183,10 @@ const settingsProps: Record<SchoolSettingsField, object> = {
   allowNationalId: boolProp('Permitir DNI como método alternativo'),
   notificationShowsValidation: boolProp('La notificación muestra el método de validación'),
   notificationShowsPhoto: boolProp('La notificación incluye la foto'),
+  pickupTime: {
+    ...intProp(0, 30, 'Minutos de recojo tras la hora de salida de cada horario: mientras dura, el horario está IN_PROGRESS y no se puede modificar ni eliminar'),
+    maximum: 720,
+  },
 };
 const pickSettings = (fields: readonly SchoolSettingsField[]) =>
   Object.fromEntries(fields.map((field) => [field, settingsProps[field]]));
@@ -211,6 +215,33 @@ const scheduleFields = {
     description: 'HH:MM o HH:MM:SS (24 h). Debe ser anterior a endTime.',
   },
   endTime: { type: 'string', pattern: timePattern, example: '13:30', description: 'HH:MM o HH:MM:SS (24 h)' },
+  days: {
+    type: 'array',
+    items: { type: 'string', enum: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'] },
+    minItems: 1,
+    example: ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'],
+    description:
+      'Días de la semana en que aplica el horario (también se aceptan números 1 = lunes ... 7 = domingo). ' +
+      'Por defecto, de lunes a viernes.',
+  },
+  startDate: {
+    type: 'string',
+    format: 'date',
+    nullable: true,
+    example: '2026-12-15',
+    description:
+      'Solo para horarios temporales (yyyy-mm-dd, hora de Lima). Si se omite, el horario es permanente; ' +
+      'al actualizar, null lo vuelve permanente.',
+  },
+  endDate: {
+    type: 'string',
+    format: 'date',
+    nullable: true,
+    example: '2026-12-15',
+    description:
+      'Último día del horario temporal (inclusive). Por defecto igual a startDate (un solo día). ' +
+      'No puede ser una fecha pasada. Al pasar esta fecha, el horario queda INACTIVE automáticamente.',
+  },
 };
 
 const schoolFields = {
@@ -283,7 +314,7 @@ const openapi = {
     { name: 'Auth', description: 'Sesiones y cuentas' },
     { name: 'Users', description: 'Gestión y exportación a Excel de usuarios (SUPERADMIN / APP_ADMIN)' },
     { name: 'Schools', description: 'Gestión, cambio de estado y exportación a Excel de colegios (solo SUPERADMIN)' },
-    { name: 'Stations', description: 'Gestión, cambio de estado y exportación a Excel de estaciones (solo SUPERADMIN)' },
+    { name: 'Stations', description: 'Gestión, cambio de estado, cambio de PIN y exportación a Excel de estaciones (SUPERADMIN; el PIN también lo cambia el APP_ADMIN de su colegio)' },
     { name: 'Students', description: 'Gestión y exportación a Excel de estudiantes (SUPERADMIN: todos los colegios / APP_ADMIN: su colegio)' },
     { name: 'Pickups', description: 'Registro y listado de recojos de alumnos (SUPERADMIN: todos los colegios / APP_ADMIN y DOOR_STAFF: su colegio)' },
     {
@@ -1253,7 +1284,33 @@ const openapi = {
           school: { type: 'string', format: 'uuid', description: 'Id del colegio' },
           startTime: { type: 'string', example: '07:45', description: 'HH:MM' },
           endTime: { type: 'string', example: '13:30', description: 'HH:MM' },
+          days: { ...scheduleFields.days, description: 'Días de la semana en que aplica el horario' },
+          type: {
+            type: 'string',
+            enum: ['PERMANENT', 'TEMPORARY'],
+            description: 'TEMPORARY: solo aplica entre startDate y endDate; al vencer pasa a INACTIVE',
+          },
+          startDate: { type: 'string', format: 'date', nullable: true, example: '2026-12-15' },
+          endDate: { type: 'string', format: 'date', nullable: true, example: '2026-12-15' },
+          status: {
+            type: 'string',
+            enum: ['ACTIVE', 'IN_PROGRESS', 'INACTIVE'],
+            description:
+              'IN_PROGRESS: horario activo desde su endTime hasta endTime + pickupTime (configuración del colegio), ' +
+              'en un día en que aplica (hora de Lima). Mientras tanto no se puede modificar, cambiar de estado ni eliminar.',
+          },
         },
+      },
+      UpdateScheduleRequest: {
+        type: 'object',
+        properties: scheduleFields,
+        description:
+          'Solo se modifican los campos enviados. schoolId no se puede cambiar; el estado se cambia con PATCH /api/schedules/{id}/status.',
+      },
+      ScheduleStatusRequest: {
+        type: 'object',
+        required: ['status'],
+        properties: { status: { type: 'string', enum: ['ACTIVE', 'INACTIVE'] } },
       },
 
       // ---- Document types
@@ -1382,7 +1439,28 @@ const openapi = {
           version: nullableString({ maxLength: 20 }),
           serialNumber: nullableString({ maxLength: 60 }),
         },
-        description: 'La estación se crea siempre ACTIVE (1); si se envía status, se ignora.',
+        description:
+          'La estación se crea siempre ACTIVE (1); si se envía status, se ignora. El PIN de 6 dígitos se genera ' +
+          'automáticamente (si se envía pin, se ignora) y solo se devuelve en esta respuesta.',
+      },
+      StationCreated: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          pin: {
+            type: 'string',
+            pattern: '^\\d{6}$',
+            example: '048213',
+            description: 'PIN generado. Única vez que se devuelve: después solo se puede cambiar, no consultar.',
+          },
+        },
+      },
+      ChangeStationPinRequest: {
+        type: 'object',
+        required: ['pin'],
+        properties: {
+          pin: { type: 'string', pattern: '^\\d{6}$', example: '123456', description: 'Exactamente 6 dígitos, como texto' },
+        },
       },
       UpdateStationRequest: {
         type: 'object',
@@ -1865,7 +1943,7 @@ const openapi = {
           401: unauthorized,
           403: forbidden,
           404: errorResponse('Colegio no encontrado'),
-          409: errorResponse('Código modular o slug ya registrado'),
+          409: errorResponse('Código modular o slug ya registrado, o se intenta cambiar/quitar un horario IN_PROGRESS'),
         },
       },
       delete: {
@@ -2588,10 +2666,11 @@ const openapi = {
       post: {
         tags: ['Stations'],
         summary: 'Crear estación',
+        description: 'Genera el PIN de 6 dígitos de la estación y lo devuelve en texto plano. No se puede volver a consultar.',
         security: bearer,
         requestBody: { required: true, content: json('CreateStationRequest') },
         responses: {
-          201: okId('Id de la estación creada'),
+          201: ok('Estación creada y su PIN', ref('StationCreated')),
           400: errorResponse('Datos inválidos o colegio inexistente'),
           401: unauthorized,
           403: forbidden,
@@ -2641,6 +2720,25 @@ const openapi = {
           400: errorResponse('Filtro inválido'),
           401: unauthorized,
           403: forbidden,
+        },
+      },
+    },
+    '/api/stations/{id}/pin': {
+      patch: {
+        tags: ['Stations'],
+        summary: 'Cambiar el PIN de la estación',
+        description:
+          'SUPERADMIN: cualquier estación. APP_ADMIN: solo estaciones de su colegio. El PIN nuevo no se devuelve ' +
+          'y no existe forma de consultar el PIN actual.',
+        security: bearer,
+        parameters: [idParam],
+        requestBody: { required: true, content: json('ChangeStationPinRequest') },
+        responses: {
+          200: okId('Id de la estación'),
+          400: errorResponse('pin no tiene exactamente 6 dígitos'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Estación no encontrada (o de otro colegio)'),
         },
       },
     },
@@ -2827,26 +2925,49 @@ const openapi = {
         tags: ['Schedules'],
         summary: 'Listar horarios de un colegio (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
         description:
-          'Horarios activos ordenados por nivel y hora de inicio (sin paginar). ' +
+          'Horarios ordenados por nivel y hora de inicio (sin paginar). Por defecto solo los activos. ' +
+          'Los filtros `startTime` y `endTime` forman un rango: devuelven los horarios que caen completos dentro de la franja ' +
+          '(inicio >= startTime y fin <= endTime); se puede enviar solo uno para dejar el otro extremo abierto. ' +
           'SUPERADMIN debe enviar `schoolId`; otro rol recibe los de su colegio (`schoolId` se ignora).',
         security: bearer,
-        parameters: [query('schoolId', { type: 'string', format: 'uuid' }, 'Obligatorio solo para SUPERADMIN')],
+        parameters: [
+          query('schoolId', { type: 'string', format: 'uuid' }, 'Obligatorio solo para SUPERADMIN'),
+          query('level', scheduleFields.level, 'Nivel exacto'),
+          query('startTime', { type: 'string', pattern: timePattern, example: '07:00' }, 'Inicio del rango: horarios que empiezan a esa hora o después (HH:MM, inclusive)'),
+          query('endTime', { type: 'string', pattern: timePattern, example: '14:00' }, 'Fin del rango: horarios que terminan a esa hora o antes (HH:MM, inclusive)'),
+          query(
+            'day',
+            { type: 'string', example: 'MONDAY,FRIDAY' },
+            'Día de la semana (MONDAY ... SUNDAY o 1-7). Varios separados por coma: horarios que aplican en cualquiera de ellos',
+          ),
+          query('type', { type: 'string', enum: ['PERMANENT', 'TEMPORARY'] }, 'Permanente o temporal'),
+          query(
+            'status',
+            { type: 'string', enum: ['ACTIVE', 'IN_PROGRESS', 'INACTIVE', 'ALL'] },
+            'Estado del horario. Sin enviar: los activos (ACTIVE e IN_PROGRESS)',
+          ),
+        ],
         responses: {
           200: ok('Horarios del colegio', { type: 'array', items: ref('ScheduleItem') }),
-          400: errorResponse('schoolId faltante o inválido (SUPERADMIN)'),
+          400: errorResponse('schoolId faltante o inválido (SUPERADMIN), o filtro inválido (level, hora, day, type, status)'),
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
         },
       },
       post: {
         tags: ['Schedules'],
-        summary: 'Crear horario (SUPERADMIN)',
-        description: 'El horario se aplica a todas las aulas de su colegio con el mismo nivel (en la misma transacción).',
+        summary: 'Crear horario (SUPERADMIN / APP_ADMIN)',
+        description:
+          'El horario se aplica a todas las aulas de su colegio con el mismo nivel (en la misma transacción). ' +
+          'SUPERADMIN debe enviar `schoolId`; APP_ADMIN crea siempre en su colegio (`schoolId` se ignora). ' +
+          'Sin `days` aplica de lunes a viernes; sin `startDate` es permanente. Con `startDate` (y opcionalmente ' +
+          '`endDate`) es temporal: solo aplica en esas fechas y al pasar `endDate` queda INACTIVE. ' +
+          'Al menos uno de los `days` debe caer dentro de las fechas.',
         security: bearer,
         requestBody: { required: true, content: json('CreateScheduleRequest') },
         responses: {
           201: ok('Horario creado', ref('ScheduleItem')),
-          400: errorResponse('Datos inválidos (level, startTime/endTime HH:MM, startTime < endTime)'),
+          400: errorResponse('Datos inválidos (level, startTime/endTime HH:MM, startTime < endTime, days, fechas)'),
           401: unauthorized,
           403: forbidden,
         },
@@ -2855,9 +2976,10 @@ const openapi = {
     '/api/schedules/bulk': {
       post: {
         tags: ['Schedules'],
-        summary: 'Crear varios horarios (SUPERADMIN)',
+        summary: 'Crear varios horarios (SUPERADMIN / APP_ADMIN)',
         description:
-          'Todos o ninguno (una sola transacción). Cada horario se aplica a las aulas de su colegio con el mismo nivel.',
+          'Todos o ninguno (una sola transacción). Cada horario se aplica a las aulas de su colegio con el mismo nivel. ' +
+          'APP_ADMIN crea siempre en su colegio (`schoolId` se ignora).',
         security: bearer,
         requestBody: {
           required: true,
@@ -2868,6 +2990,64 @@ const openapi = {
           400: errorResponse('El body no es un array o algún horario es inválido; no se crea ninguno'),
           401: unauthorized,
           403: forbidden,
+        },
+      },
+    },
+    '/api/schedules/{id}': {
+      put: {
+        tags: ['Schedules'],
+        summary: 'Actualizar horario (SUPERADMIN / APP_ADMIN)',
+        description:
+          'Solo se cambian los campos enviados (level, startTime, endTime, days, startDate, endDate); el resultado se ' +
+          'valida completo y se resincronizan las aulas del colegio enlazadas al horario. `startDate: null` lo vuelve ' +
+          'permanente. El colegio no se puede cambiar; el estado se cambia con PATCH /api/schedules/{id}/status. ' +
+          'No se permite mientras el horario está IN_PROGRESS (recojo en curso).',
+        security: bearer,
+        parameters: [idParam],
+        requestBody: { required: true, content: json('UpdateScheduleRequest') },
+        responses: {
+          200: ok('Horario actualizado', ref('ScheduleItem')),
+          400: errorResponse('Datos inválidos (level, startTime/endTime HH:MM, startTime < endTime, days, fechas)'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Horario no encontrado (o de otro colegio)'),
+          409: errorResponse('El horario está IN_PROGRESS (recojo en curso)'),
+        },
+      },
+      delete: {
+        tags: ['Schedules'],
+        summary: 'Eliminar horario (SUPERADMIN / APP_ADMIN)',
+        description:
+          'Eliminación lógica (status INACTIVE); se quitan sus enlaces con las aulas. ' +
+          'No se permite mientras el horario está IN_PROGRESS (recojo en curso).',
+        security: bearer,
+        parameters: [idParam],
+        responses: {
+          200: okId('Id del horario eliminado'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Horario no encontrado, ya inactivo o de otro colegio'),
+          409: errorResponse('El horario está IN_PROGRESS (recojo en curso)'),
+        },
+      },
+    },
+    '/api/schedules/{id}/status': {
+      patch: {
+        tags: ['Schedules'],
+        summary: 'Cambiar estado de un horario (SUPERADMIN / APP_ADMIN)',
+        description:
+          'Activa o desactiva el horario y resincroniza sus aulas. Un horario temporal cuyo endDate ya pasó no se ' +
+          'puede activar (primero hay que actualizar sus fechas), y uno IN_PROGRESS no se puede desactivar.',
+        security: bearer,
+        parameters: [idParam],
+        requestBody: { required: true, content: json('ScheduleStatusRequest') },
+        responses: {
+          200: ok('Horario con su nuevo estado', ref('ScheduleItem')),
+          400: errorResponse('status debe ser ACTIVE o INACTIVE'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Horario no encontrado (o de otro colegio)'),
+          409: errorResponse('El horario temporal ya venció, o está IN_PROGRESS (recojo en curso)'),
         },
       },
     },

@@ -28,6 +28,7 @@ export default function defineSchoolSettings(sequelize: Sequelize) {
       allowNationalId: { type: DataTypes.BOOLEAN, defaultValue: true, allowNull: false },
       notificationShowsValidation: { type: DataTypes.BOOLEAN, defaultValue: true, allowNull: false },
       notificationShowsPhoto: { type: DataTypes.BOOLEAN, defaultValue: true, allowNull: false },
+      pickupTime: { type: DataTypes.INTEGER, defaultValue: 30, allowNull: false },
     },
     { tableName: 'SchoolSettings', createdAt: false },
   );

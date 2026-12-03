@@ -15,11 +15,16 @@ export interface ScheduleAttributes {
     endTime: string;
     schoolId: string;
     status: number;
+    /** ISO weekdays: 1 = Monday ... 7 = Sunday. */
+    days: number[];
+    /** "yyyy-mm-dd". Both dates null = permanent schedule; both set = temporary (inclusive). */
+    startDate: string | null;
+    endDate: string | null;
     createdAt: Date;
     updatedAt: Date;
 }
 
-export type ScheduleCreationAttributes = Optional<ScheduleAttributes, 'id' | 'level' | 'startTime' | 'endTime' | 'schoolId' | 'status' | 'createdAt' | 'updatedAt'>;
+export type ScheduleCreationAttributes = Optional<ScheduleAttributes, 'id' | 'level' | 'startTime' | 'endTime' | 'schoolId' | 'status' | 'days' | 'startDate' | 'endDate' | 'createdAt' | 'updatedAt'>;
 
 export interface ScheduleInstance extends Model<ScheduleAttributes, ScheduleCreationAttributes>, ScheduleAttributes {
     school?: NonAttribute<SchoolInstance>;

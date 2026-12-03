@@ -21,6 +21,7 @@ export const APP_ADMIN_SETTINGS_FIELDS = [
     'allowNationalId',
     'notificationShowsValidation',
     'notificationShowsPhoto',
+    'pickupTime',
 ] as const;
 
 export type SchoolSettingsField = (typeof SUPERADMIN_SETTINGS_FIELDS)[number] | (typeof APP_ADMIN_SETTINGS_FIELDS)[number];
@@ -50,5 +51,7 @@ export interface SchoolSettingsItem {
     allowNationalId: boolean;
     notificationShowsValidation: boolean;
     notificationShowsPhoto: boolean;
+    /** Minutes after a schedule's endTime during which it is IN_PROGRESS (pickup window). */
+    pickupTime: number;
     updatedAt: string;
 }

@@ -18,7 +18,7 @@ type SettingsChanges = Partial<Omit<SchoolSettingsAttributes, 'schoolId' | 'upda
 const INT_MAX = 2_147_483_647;
 
 // Validation rule of every editable field. Integers: minimum value allowed.
-const RULES: Record<SchoolSettingsField, { type: 'boolean' } | { type: 'integer'; min: number } | { type: 'enum'; values: readonly string[] }> = {
+const RULES: Record<SchoolSettingsField, { type: 'boolean' } | { type: 'integer'; min: number; max?: number } | { type: 'enum'; values: readonly string[] }> = {
     photoOnlyWithConsent: { type: 'boolean' },
     photoRetentionDays: { type: 'integer', min: 1 },
     unopenedMinutes: { type: 'integer', min: 1 },
@@ -38,6 +38,7 @@ const RULES: Record<SchoolSettingsField, { type: 'boolean' } | { type: 'integer'
     allowNationalId: { type: 'boolean' },
     notificationShowsValidation: { type: 'boolean' },
     notificationShowsPhoto: { type: 'boolean' },
+    pickupTime: { type: 'integer', min: 0, max: 720 },
 };
 
 function parseValue(field: SchoolSettingsField, raw: unknown): boolean | number | string {
@@ -51,8 +52,11 @@ function parseValue(field: SchoolSettingsField, raw: unknown): boolean | number 
     }
     if (rule.type === 'integer') {
         const value = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw.trim()) : NaN;
-        if (!Number.isInteger(value) || value < rule.min || value > INT_MAX) {
-            throw new HttpError(400, `${field} debe ser un entero mayor o igual a ${rule.min}`);
+        const max = rule.max ?? INT_MAX;
+        if (!Number.isInteger(value) || value < rule.min || value > max) {
+            throw new HttpError(400, rule.max === undefined
+                ? `${field} debe ser un entero mayor o igual a ${rule.min}`
+                : `${field} debe ser un entero entre ${rule.min} y ${rule.max}`);
         }
         return value;
     }
@@ -93,6 +97,7 @@ function toItem(settings: SchoolSettingsInstance): SchoolSettingsItem {
         allowNationalId: settings.allowNationalId,
         notificationShowsValidation: settings.notificationShowsValidation,
         notificationShowsPhoto: settings.notificationShowsPhoto,
+        pickupTime: settings.pickupTime,
         updatedAt: settings.updatedAt.toISOString(),
     };
 }

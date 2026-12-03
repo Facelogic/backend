@@ -50,6 +50,17 @@ export interface StationListFilters extends PaginationQuery {
     status?: unknown;
 }
 
+// Response of POST /api/stations: the only time the generated PIN is returned in plain text.
+export interface StationCreated {
+    id: string;
+    pin: string;
+}
+
+// Body of PATCH /api/stations/:id/pin: a string of exactly 6 digits (a JSON number is refused, it loses leading zeros).
+export interface StationPinInput {
+    pin?: unknown;
+}
+
 // Body of PATCH /api/stations/:id/status.
 export interface StationStatusInput {
     status?: unknown;

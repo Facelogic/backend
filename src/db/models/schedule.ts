@@ -13,7 +13,12 @@ export default function defineSchedule(sequelize: Sequelize) {
             startTime: { type: DataTypes.TIME, allowNull: false },
             endTime: { type: DataTypes.TIME, allowNull: false },
             schoolId: { type: DataTypes.UUID, allowNull: false },
-            status: { type: DataTypes.SMALLINT, defaultValue: 1, allowNull: false }
+            status: { type: DataTypes.SMALLINT, defaultValue: 1, allowNull: false },
+            // ISO weekdays: 1 = Monday ... 7 = Sunday.
+            days: { type: DataTypes.ARRAY(DataTypes.SMALLINT), defaultValue: [1, 2, 3, 4, 5], allowNull: false },
+            // Both null = permanent; both set = temporary (Lima days, inclusive).
+            startDate: { type: DataTypes.DATEONLY, allowNull: true },
+            endDate: { type: DataTypes.DATEONLY, allowNull: true },
         },
         { tableName: 'Schedule' },
     );

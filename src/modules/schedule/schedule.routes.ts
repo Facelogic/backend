@@ -5,11 +5,15 @@ import { authenticate, authorize } from '../../middlewares/auth.ts';
 const router = Router();
 
 router.use(authenticate);
-const superadmin = authorize('SUPERADMIN');
+const manager = authorize('SUPERADMIN', 'APP_ADMIN');
 
-// SUPERADMIN must send ?schoolId=; the other roles get the schedules of their own school (enforced in the service).
+// SUPERADMIN must send the schoolId (query or body); APP_ADMIN / DOOR_STAFF work on their own school
+// (enforced in the service).
 router.get('/', authorize('SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'), controller.list);
-router.post('/bulk', superadmin, controller.bulkCreate);
-router.post('/', superadmin, controller.create);
+router.post('/bulk', manager, controller.bulkCreate);
+router.post('/', manager, controller.create);
+router.put('/:id', manager, controller.update);
+router.patch('/:id/status', manager, controller.changeStatus);
+router.delete('/:id', manager, controller.remove);
 
 export default router;

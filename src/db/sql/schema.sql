@@ -114,6 +114,7 @@ CREATE TABLE "SchoolSettings" (
     "allowNationalId" BOOLEAN NOT NULL DEFAULT true,
     "notificationShowsValidation" BOOLEAN NOT NULL DEFAULT true,
     "notificationShowsPhoto" BOOLEAN NOT NULL DEFAULT true,
+    "pickupTime" INTEGER NOT NULL DEFAULT 30,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "SchoolSettings_pkey" PRIMARY KEY ("schoolId")
@@ -129,6 +130,7 @@ CREATE TABLE "Station" (
     "serialNumber" VARCHAR(60),
     "lastSyncAt" TIMESTAMPTZ(3),
     "status" SMALLINT NOT NULL DEFAULT 1,
+    "pinHash" VARCHAR(200),
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "Station_pkey" PRIMARY KEY ("id")
@@ -613,6 +615,9 @@ CREATE TABLE "Schedule" (
     "startTime" TIME NOT NULL,
     "endTime" TIME NOT NULL,
     "status" SMALLINT NOT NULL DEFAULT 1,
+    "days" SMALLINT[] NOT NULL DEFAULT '{1,2,3,4,5}',
+    "startDate" DATE,
+    "endDate" DATE,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
@@ -834,6 +839,9 @@ CREATE UNIQUE INDEX "DocumentType_name_key" ON "DocumentType"("name");
 -- CreateIndex
 CREATE INDEX "Schedule_schoolId_idx" ON "Schedule"("schoolId");
 
+-- CreateIndex (20261202000001)
+CREATE INDEX "Schedule_endDate_idx" ON "Schedule"("endDate");
+
 -- CreateIndex
 CREATE UNIQUE INDEX "media_storage_key_key" ON "media"("storage_key");
 
@@ -884,6 +892,13 @@ ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_status_check" CHECK ("status" IN
 
 -- AddCheck
 ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_time_check" CHECK ("startTime" < "endTime");
+
+-- AddCheck (20261202000002): minutes of the pickup window after a schedule's endTime.
+ALTER TABLE "SchoolSettings" ADD CONSTRAINT "SchoolSettings_pickupTime_check" CHECK ("pickupTime" BETWEEN 0 AND 720);
+
+-- AddCheck (20261202000001): ISO weekdays 1 = Monday ... 7 = Sunday; temporary schedules have both dates.
+ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_days_check" CHECK (cardinality("days") > 0 AND "days" <@ ARRAY[1, 2, 3, 4, 5, 6, 7]::SMALLINT[]);
+ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_dates_check" CHECK (("startDate" IS NULL) = ("endDate" IS NULL) AND ("startDate" IS NULL OR "startDate" <= "endDate"));
 
 -- AddCheck (20261123000002)
 ALTER TABLE "Classroom" ADD CONSTRAINT "Classroom_status_check" CHECK ("status" IN (0, 1));

@@ -16,6 +16,7 @@ export default function defineStation(sequelize: Sequelize) {
       serialNumber: DataTypes.STRING(60),
       lastSyncAt: DataTypes.DATE(3),
       status: { type: DataTypes.SMALLINT, defaultValue: StationStatus.ACTIVE, allowNull: false },
+      pinHash: DataTypes.STRING(200),
     },
     { tableName: 'Station', updatedAt: false },
   );
