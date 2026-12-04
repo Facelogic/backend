@@ -9,7 +9,11 @@ export interface StudentListItem {
     documentType: string | null;
     document: string | null;
     level: Level;
-    grade: string;
+    age: number | null;
+    address: string | null;
+    classroomId: string | null;
+    classroom: string | null;
+    grade: string | null;
     section: string | null;
     canLeaveAlone: boolean;
     school: string;
@@ -24,7 +28,12 @@ export interface StudentDetail {
     documentType: string | null;
     document: string | null;
     level: Level;
-    grade: string;
+    birthDate: string | null;
+    age: number | null;
+    address: string | null;
+    classroomId: string | null;
+    classroom: string | null;
+    grade: string | null;
     section: string | null;
     canLeaveAlone: boolean;
     badgeCode: string;
@@ -33,16 +42,17 @@ export interface StudentDetail {
     createdDate: string;
 }
 
-// Body of POST /api/students (firstName, lastName, level and grade required; schoolId required for SUPERADMIN)
-// and PUT /api/students/:id (only the fields sent are changed; null/'' clears the optional ones).
+// Body of POST /api/students (firstName, lastName, birthDate, address and classroomId required; schoolId required for
+// SUPERADMIN) and PUT /api/students/:id (only the fields sent are changed; null/'' clears the optional ones).
+// The level, grade and section come from the classroom.
 export interface StudentInput {
     firstName?: unknown;
     lastName?: unknown;
     documentTypeId?: unknown;
     document?: unknown;
-    level?: unknown;
-    grade?: unknown;
-    section?: unknown;
+    birthDate?: unknown;
+    address?: unknown;
+    classroomId?: unknown;
     canLeaveAlone?: unknown;
     schoolId?: unknown;
 }
@@ -51,5 +61,6 @@ export interface StudentInput {
 export interface StudentListFilters extends PaginationQuery {
     name?: unknown;
     level?: unknown;
+    classroomId?: unknown;
     schoolId?: unknown;
 }

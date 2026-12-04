@@ -60,7 +60,7 @@ const SMALLINT_CONSTANTS: Record<string, { name: string; file: string; def: stri
 // App-level enums with no DB enum type behind them (role codes, Schedule.level CHECK); appended to enums.ts.
 const APP_ENUMS: Record<string, string[]> = {
   RoleFlag: ["'SUPERADMIN'", "'APP_ADMIN'", "'DOOR_STAFF'"],
-  LevelType: ["'PRESCHOOL'", "'PRIMARY'", "'SECONDARY'"],
+  LevelType: ["'PRESCHOOL'", "'PRIMARY'", "'SECONDARY'", "'ALL'"],
 };
 
 // ---- Parsing --------------------------------------------------------------------------------------------------

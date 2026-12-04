@@ -194,8 +194,8 @@ CREATE TABLE "Student" (
     "documentTypeId" UUID,
     "document" VARCHAR(12),
     "level" "Level" NOT NULL,
-    "grade" VARCHAR(20) NOT NULL,
-    "section" VARCHAR(10),
+    "birthDate" DATE,
+    "address" VARCHAR(200),
     "classroomId" UUID,
     "badgeCode" VARCHAR(30) NOT NULL,
     "badgeVersion" INTEGER NOT NULL DEFAULT 1,
@@ -873,7 +873,7 @@ ALTER TABLE "User" ADD CONSTRAINT "User_status_check" CHECK ("status" IN (0, 1, 
 ALTER TABLE "DocumentType" ADD CONSTRAINT "DocumentType_size_check" CHECK ("size" > 0);
 
 -- AddCheck
-ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_level_check" CHECK ("level" IN ('PRESCHOOL', 'PRIMARY', 'SECONDARY'));
+ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_level_check" CHECK ("level" IN ('PRESCHOOL', 'PRIMARY', 'SECONDARY', 'ALL'));
 
 -- AddCheck
 ALTER TABLE "FaceTemplate" ADD CONSTRAINT "FaceTemplate_descriptor_check" CHECK (array_length("descriptor", 1) = 1024);

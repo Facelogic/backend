@@ -18,11 +18,12 @@ export const USER_STATUS_LABELS: Record<number, string> = {
     2: 'Invitado',
 };
 
-// "Level" enum (Student.level, Schedule.level).
+// "Level" enum (Student.level, Schedule.level; ALL only for schedules).
 export const LEVEL_LABELS: Record<string, string> = {
     PRESCHOOL: 'Inicial',
     PRIMARY: 'Primaria',
     SECONDARY: 'Secundaria',
+    ALL: 'Todos los niveles',
 };
 
 export const yesNo = (value: boolean) => (value ? 'Sí' : 'No');

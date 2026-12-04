@@ -1,7 +1,8 @@
-import { ForeignKeyConstraintError, literal, Op, UniqueConstraintError, type Includeable, type WhereOptions } from "sequelize";
+import { ForeignKeyConstraintError, literal, Op, UniqueConstraintError, type Includeable, type Transaction, type WhereOptions } from "sequelize";
 import { ClassroomStatus } from "../../constants/classroom-status.ts";
-import { Classroom, sequelize, Staff, Student, User } from "../../db/models/index.ts";
-import { syncClassroomLinks } from "../schedule/schedule.service.ts";
+import { ALL_LEVELS, type Level } from "../../db/models/enums.ts";
+import { Classroom, ClassroomSchedule, Schedule, sequelize, Staff, Student, User } from "../../db/models/index.ts";
+import { expireTemporary, pruneClassroomLinks, statusContext, toItem as toScheduleItem } from "../schedule/schedule.service.ts";
 import { parseLevel } from "../../helper/level.helper.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import {
@@ -10,6 +11,7 @@ import {
     type ClassroomInput,
     type ClassroomListFilters,
     type ClassroomListItem,
+    type ClassroomSimpleItem,
 } from "../../interfaces/classroom.interface.ts";
 import type { ClassroomAttributes, ClassroomInstance } from "../../interfaces/models/classroom.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
@@ -31,6 +33,9 @@ const TEXT_FIELDS = { name: 60, grade: 20, section: 10 } as const;
 // Students linked to the classroom, as an extra attribute of the query.
 const STUDENT_COUNT = literal('(SELECT COUNT(*)::int FROM "Student" s WHERE s."classroomId" = "Classroom"."id")');
 
+// Schedules linked to the classroom (any status: links are kept when a schedule is deactivated).
+const SCHEDULE_COUNT = literal('(SELECT COUNT(*)::int FROM "ClassroomSchedule" cs WHERE cs."classroomId" = "Classroom"."id")');
+
 // Tutor (staff member) with the name of its user. With a tutor name filter both joins become required.
 function tutorInclude(tutorName?: string): Includeable {
     return {
@@ -46,6 +51,18 @@ function tutorInclude(tutorName?: string): Includeable {
             ...(tutorName && { where: { name: { [Op.iLike]: containsPattern(tutorName) } } }),
         }],
     };
+}
+
+// Enabled classrooms of one school (the ones a student can be assigned to), only id and name, by name.
+// A SUPERADMIN must send schoolId; any other role gets its own school.
+export async function listSimple(schoolIdParam: unknown, currentUser?: UserInstance): Promise<ClassroomSimpleItem[]> {
+    const schoolId = resolveSchoolId(currentUser, schoolIdParam);
+    return Classroom.findAll({
+        where: { schoolId, status: ClassroomStatus.ENABLED },
+        attributes: ['id', 'name'],
+        order: [['name', 'ASC'], ['id', 'ASC']],
+        raw: true,
+    });
 }
 
 // ---- Parsing
@@ -87,6 +104,54 @@ function parseInput(input: ClassroomInput, partial: boolean): ClassroomChanges {
     return changes;
 }
 
+// scheduleIds: an array (or comma-separated text) of schedule ids, without repeats. null or '' / [] = none.
+// undefined when not sent.
+function parseScheduleIds(value: unknown): string[] | undefined {
+    if (value === undefined) return undefined;
+    const items = Array.isArray(value) ? value : String(value ?? '').split(',');
+    const ids = new Set<string>();
+    for (const item of items) {
+        const id = String(item ?? '').trim();
+        if (!id) continue;
+        if (!isUuid(id)) throw new HttpError(400, `scheduleIds contiene un id inválido: ${id}`);
+        ids.add(id);
+    }
+    return [...ids];
+}
+
+// Every schedule must be of the classroom's school and of its level (or ALL levels). A new link needs an active
+// schedule; a schedule already linked to the classroom (classroomId, on update) can be kept even if inactive.
+async function checkSchedules(scheduleIds: string[], schoolId: string, level: Level, classroomId?: string): Promise<void> {
+    if (!scheduleIds.length) return;
+    await expireTemporary(schoolId);
+    const [schedules, linked] = await Promise.all([
+        Schedule.findAll({ where: { id: scheduleIds, schoolId }, attributes: ['id', 'level', 'status'] }),
+        classroomId ? ClassroomSchedule.findAll({ where: { classroomId }, attributes: ['scheduleId'] }) : [],
+    ]);
+    const found = new Set(schedules.map((schedule) => schedule.id));
+    const missing = scheduleIds.filter((id) => !found.has(id));
+    if (missing.length) throw new HttpError(404, `Horario no encontrado en el colegio: ${missing.join(', ')}`);
+    const linkedIds = new Set(linked.map((link) => link.scheduleId));
+    const inactive = schedules.filter((schedule) => schedule.status !== 1 && !linkedIds.has(schedule.id));
+    if (inactive.length) {
+        throw new HttpError(400, `No se puede relacionar un horario inactivo: ${inactive.map((schedule) => schedule.id).join(', ')}`);
+    }
+    const otherLevel = schedules.filter((schedule) => schedule.level !== ALL_LEVELS && schedule.level !== level);
+    if (otherLevel.length) {
+        throw new HttpError(400, `Los horarios deben ser del nivel del aula (${level}) o de todos los niveles: ${otherLevel.map((schedule) => schedule.id).join(', ')}`);
+    }
+}
+
+// Replaces the schedules linked to the classroom with scheduleIds (already checked).
+async function setSchedules(classroomId: string, schoolId: string, scheduleIds: string[], transaction: Transaction): Promise<void> {
+    await ClassroomSchedule.destroy({ where: { classroomId }, transaction });
+    if (!scheduleIds.length) return;
+    await ClassroomSchedule.bulkCreate(
+        scheduleIds.map((scheduleId) => ({ classroomId, scheduleId, schoolId })),
+        { transaction },
+    );
+}
+
 // The tutor must be an active staff member whose user belongs to the classroom's school.
 async function checkTutor(staffId: string, schoolId: string): Promise<void> {
     const staff = await Staff.findByPk(staffId, {
@@ -115,6 +180,7 @@ function toListItem(classroom: ClassroomInstance): ClassroomListItem {
         staffId: classroom.staffId,
         tutor: classroom.staff?.user?.name ?? null,
         students: Number(classroom.get('students') ?? 0),
+        scheduleCount: Number(classroom.get('scheduleCount') ?? 0),
         capacity: classroom.capacity,
         status: classroom.status,
         statusLabel: CLASSROOM_STATUS_LABELS[classroom.status] ?? '',
@@ -122,10 +188,10 @@ function toListItem(classroom: ClassroomInstance): ClassroomListItem {
 }
 
 // Loads a classroom the session user can manage (APP_ADMIN: only its school; others answer 404).
-// withDetail also loads the tutor and the number of students.
+// withDetail also loads the tutor and the number of students and schedules.
 async function findManageable(id: string, currentUser?: UserInstance, withDetail = false): Promise<ClassroomInstance> {
     if (!currentUser) throw new HttpError(401, 'No autenticado');
-    const options = withDetail ? { attributes: { include: [[STUDENT_COUNT, 'students']] }, include: [tutorInclude()] } : {};
+    const options = withDetail ? { attributes: { include: [[STUDENT_COUNT, 'students'], [SCHEDULE_COUNT, 'scheduleCount']] }, include: [tutorInclude()] } : {};
     const classroom = isUuid(id) ? await Classroom.findByPk(id, options as object) : null;
     if (!classroom) throw new HttpError(404, 'Aula no encontrada');
     if (!isSuperadmin(currentUser) && classroom.schoolId !== currentUser.schoolId) throw new HttpError(404, 'Aula no encontrada');
@@ -134,10 +200,20 @@ async function findManageable(id: string, currentUser?: UserInstance, withDetail
 
 // ---- CRUD
 
+// The classroom with its tutor, counts and linked schedules (by start time).
 export async function get(id: string, currentUser?: UserInstance): Promise<ClassroomDetail> {
     const classroom = await findManageable(id, currentUser, true);
+    await expireTemporary(classroom.schoolId);
+    const [schedules, context] = await Promise.all([
+        Schedule.findAll({
+            include: [{ model: Classroom, as: 'classrooms', attributes: [], where: { id: classroom.id }, through: { attributes: [] } }],
+            order: [['startTime', 'ASC'], ['id', 'ASC']],
+        }),
+        statusContext(classroom.schoolId),
+    ]);
     return {
         ...toListItem(classroom),
+        schedules: schedules.map((schedule) => toScheduleItem(schedule, context)),
         schoolId: classroom.schoolId,
         createdAt: classroom.createdAt.toISOString(),
         updatedAt: classroom.updatedAt.toISOString(),
@@ -146,12 +222,14 @@ export async function get(id: string, currentUser?: UserInstance): Promise<Class
 
 // Required: name (unique within the school), level (enum or INICIAL/PRIMARIA/SECUNDARIA), grade and section.
 // Optional: staffId (tutor: active staff of the same school), capacity (max students, 1..1000) and status
-// (1 = ENABLED by default, 0 = DISABLED). APP_ADMIN uses its own school; a SUPERADMIN must send schoolId.
-// The classroom is linked to the active schedules of its school with the same level.
+// (1 = ENABLED by default, 0 = DISABLED) and scheduleIds (active schedules of the school with the same level or ALL).
+// APP_ADMIN uses its own school; a SUPERADMIN must send schoolId.
 export async function create(input: ClassroomInput, currentUser?: UserInstance): Promise<string> {
     const schoolId = resolveSchoolId(currentUser, input.schoolId);
     const data = parseInput(input, false);
     if (data.staffId) await checkTutor(data.staffId, schoolId);
+    const scheduleIds = parseScheduleIds(input.scheduleIds) ?? [];
+    await checkSchedules(scheduleIds, schoolId, data.level!);
 
     try {
         return await sequelize.transaction(async (transaction) => {
@@ -165,7 +243,7 @@ export async function create(input: ClassroomInput, currentUser?: UserInstance):
                 capacity: data.capacity ?? null,
                 status: data.status ?? ClassroomStatus.ENABLED,
             }, { transaction });
-            await syncClassroomLinks(schoolId, transaction);
+            await setSchedules(classroom.id, schoolId, scheduleIds, transaction);
             return classroom.id;
         });
     } catch (err) {
@@ -175,25 +253,33 @@ export async function create(input: ClassroomInput, currentUser?: UserInstance):
 
 // Partial update: only the fields sent change (staffId / capacity null or '' clear them). The school can't be
 // changed. The capacity can't be lower than the students already linked to the classroom.
-// Changing the level swaps its schedules for the active ones of the new level.
+// scheduleIds (when sent) replaces the linked schedules ([] or null unlinks all). Changing the level changes its
+// students' level and, unless scheduleIds is sent too, unlinks the schedules of the old level (ALL ones stay).
 export async function update(id: string, input: ClassroomInput, currentUser?: UserInstance): Promise<void> {
     const classroom = await findManageable(id, currentUser);
     const changes = parseInput(input, true);
 
     if (changes.staffId) await checkTutor(changes.staffId, classroom.schoolId);
+    const scheduleIds = parseScheduleIds(input.scheduleIds);
+    if (scheduleIds) await checkSchedules(scheduleIds, classroom.schoolId, changes.level ?? classroom.level, classroom.id);
     if (changes.capacity) {
         const students = await Student.count({ where: { classroomId: classroom.id } });
         if (changes.capacity < students) {
             throw new HttpError(409, `La capacidad no puede ser menor que los ${students} alumno(s) del aula`);
         }
     }
-    if (!Object.keys(changes).length) return;
+    if (!Object.keys(changes).length && !scheduleIds) return;
 
     const levelChanged = changes.level !== undefined && changes.level !== classroom.level;
     try {
         await sequelize.transaction(async (transaction) => {
-            await classroom.update(changes, { transaction });
-            if (levelChanged) await syncClassroomLinks(classroom.schoolId, transaction);
+            if (Object.keys(changes).length) await classroom.update(changes, { transaction });
+            if (scheduleIds) await setSchedules(classroom.id, classroom.schoolId, scheduleIds, transaction);
+            if (levelChanged) {
+                if (!scheduleIds) await pruneClassroomLinks(classroom.schoolId, transaction);
+                // A student's level is its classroom's.
+                await Student.update({ level: changes.level! }, { where: { classroomId: classroom.id }, transaction });
+            }
         });
     } catch (err) {
         handleWriteError(err);
@@ -217,7 +303,7 @@ export async function remove(id: string, currentUser?: UserInstance): Promise<vo
 // ---- List
 
 // Classrooms of the session user's school (SUPERADMIN: ?schoolId=), by name, paginated, with the tutor's name and
-// the number of students. Optional filters: name (part of the name), tutor (part of the tutor's name), staffId
+// the number of students and of linked schedules. Optional filters: name (part of the name), tutor (part of the tutor's name), staffId
 // (exact tutor), level (enum or INICIAL/PRIMARIA/SECUNDARIA) and status (0 | 1). Text filters ignore case.
 export async function list(filters: ClassroomListFilters = {}, currentUser?: UserInstance): Promise<Paginated<ClassroomListItem>> {
     const schoolId = resolveSchoolId(currentUser, filters.schoolId);
@@ -237,7 +323,7 @@ export async function list(filters: ClassroomListFilters = {}, currentUser?: Use
 
     const { rows, count } = await Classroom.findAndCountAll({
         where,
-        attributes: { include: [[STUDENT_COUNT, 'students']] },
+        attributes: { include: [[STUDENT_COUNT, 'students'], [SCHEDULE_COUNT, 'scheduleCount']] },
         include: [tutorInclude(tutor || undefined)],
         order: [['name', 'ASC'], ['id', 'ASC']],
         distinct: true,

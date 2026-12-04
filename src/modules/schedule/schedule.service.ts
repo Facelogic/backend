@@ -1,17 +1,23 @@
-import { LevelType } from "../../db/models/enums.ts";
-import { Schedule, SchoolSettings, sequelize } from "../../db/models/index.ts";
+import { ALL_LEVELS, LevelType } from "../../db/models/enums.ts";
+import { Classroom, Schedule, SchoolSettings, sequelize } from "../../db/models/index.ts";
+import { CLASSROOM_STATUS_LABELS } from "../../interfaces/classroom.interface.ts";
+import { LEVEL_LABELS } from "../../helper/export.helper.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import type { ScheduleAttributes, ScheduleInstance } from "../../interfaces/models/schedule.interface.ts";
 import {
     WeekDay,
+    type ScheduleDetail,
     type ScheduleInput,
+    type ScheduleType,
     type ScheduleItem,
+    type ScheduleListItem,
     type ScheduleListFilters,
+    type ScheduleSimpleItem,
     type ScheduleUpdateInput,
     type SchoolScheduleInput,
 } from "../../interfaces/schedule.interface.ts";
-import { Op, type Transaction, type WhereOptions } from "sequelize";
+import { literal, Op, type Transaction, type WhereOptions } from "sequelize";
 import { isUuid } from "../../utils/text.util.ts";
 import { limaDayStart, limaIsoDate, limaTime } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
@@ -113,7 +119,8 @@ function parseTime(field: string, raw: unknown): string {
 const isBlank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
 
 function parseLevel(value: unknown): LevelType {
-    const level = String(value ?? '').trim().toUpperCase() as LevelType;
+    const text = String(value ?? '').trim().toUpperCase();
+    const level = (text === 'TODOS' ? ALL_LEVELS : text) as LevelType;
     if (!LevelType.includes(level)) throw new HttpError(400, `level debe ser uno de ${LevelType.join(', ')}`);
     return level;
 }
@@ -159,11 +166,13 @@ const todayInLima = () => limaIsoDate(new Date());
 
 // Checks the schedule as a whole: startTime < endTime; a temporary schedule needs both dates, startDate <= endDate
 // and (when its dates change) an endDate not yet past; at least one of its days must fall within its dates.
-function validateShape(shape: ScheduleShape, datesChanged: boolean): void {
+// `type` is the one sent in the body, if any (TEMPORARY requires the dates to end up set).
+function validateShape(shape: ScheduleShape, datesChanged: boolean, type?: ScheduleType): void {
     // Both are zero-padded "HH:MM:SS", so string comparison follows the clock.
     if (shape.startTime >= shape.endTime) throw new HttpError(400, 'startTime debe ser anterior a endTime');
 
     const { startDate, endDate } = shape;
+    if (type === 'TEMPORARY' && !startDate) throw new HttpError(400, 'Un horario TEMPORARY necesita startDate');
     if (!startDate && !endDate) return;
     if (!startDate || !endDate) throw new HttpError(400, 'Un horario temporal necesita startDate (endDate es opcional)');
     if (startDate > endDate) throw new HttpError(400, 'startDate no puede ser posterior a endDate');
@@ -190,7 +199,17 @@ function handleWriteError(err: unknown): never {
     throw new HttpError(500, (err as Error).message);
 }
 
+// PERMANENT | TEMPORARY; undefined when not sent.
+function parseType(value: unknown): ScheduleType | undefined {
+    if (isBlank(value)) return undefined;
+    const type = String(value).trim().toUpperCase() as ScheduleType;
+    if (type !== 'PERMANENT' && type !== 'TEMPORARY') throw new HttpError(400, 'type debe ser PERMANENT o TEMPORARY');
+    return type;
+}
+
 // Validates the fields present in the input (each on its own; see validateShape for the checks across fields).
+// type PERMANENT clears the dates (and can't be sent with them); type TEMPORARY needs startDate, sent now or
+// already on the schedule (checked in validateShape). Without type it follows the dates.
 // startDate null or '' makes the schedule permanent (clears both dates); a startDate without endDate is a one-day
 // schedule (endDate = startDate).
 function parseInput(input: Partial<ScheduleInput>): ScheduleChanges {
@@ -201,6 +220,19 @@ function parseInput(input: Partial<ScheduleInput>): ScheduleChanges {
     if (input.startTime !== undefined) changes.startTime = parseTime('startTime', input.startTime);
     if (input.endTime !== undefined) changes.endTime = parseTime('endTime', input.endTime);
     if (input.days !== undefined && input.days !== null) changes.days = parseDays(input.days);
+
+    const type = parseType(input.type);
+    if (type === 'PERMANENT') {
+        if (!isBlank(input.startDate) || !isBlank(input.endDate)) {
+            throw new HttpError(400, 'Un horario PERMANENT no lleva startDate ni endDate');
+        }
+        changes.startDate = null;
+        changes.endDate = null;
+        return changes;
+    }
+    if (type === 'TEMPORARY' && input.startDate !== undefined && isBlank(input.startDate)) {
+        throw new HttpError(400, 'Un horario TEMPORARY necesita startDate');
+    }
 
     if (input.startDate !== undefined) {
         if (isBlank(input.startDate)) {
@@ -231,12 +263,12 @@ function parseCreateInput(input: ScheduleInput, currentUser?: UserInstance): Sch
     if (!isUuid(schoolId)) throw new HttpError(400, 'schoolId inválido');
 
     const changes = { days: DEFAULT_DAYS, startDate: null, endDate: null, ...parseInput(input), schoolId };
-    validateShape(changes as ScheduleShape, true);
+    validateShape(changes as ScheduleShape, true, parseType(input.type));
     return changes;
 }
 
-// Sets to INACTIVE (status 0) the active temporary schedules whose endDate has passed (Lima day) and removes their
-// classroom links. Limited to some schools when schoolIds is given. Called before reading schedules (so the
+// Sets to INACTIVE (status 0) the active temporary schedules whose endDate has passed (Lima day); their classroom
+// links are kept. Limited to some schools when schoolIds is given. Called before reading schedules (so the
 // lists are right even without a background job) and periodically from server.ts. Returns how many expired.
 export async function expireTemporary(schoolIds?: string | string[], transaction?: Transaction): Promise<number> {
     const where: WhereOptions<ScheduleAttributes> = { status: 1, endDate: { [Op.lt]: todayInLima() } };
@@ -246,11 +278,40 @@ export async function expireTemporary(schoolIds?: string | string[], transaction
         where.schoolId = ids;
     }
 
-    return inTransaction(transaction, async (t) => {
-        const [count, expired] = await Schedule.update({ status: 0 }, { where, returning: true, transaction: t });
-        if (count) await syncClassroomLinks(expired.map((schedule) => schedule.schoolId), t);
-        return count;
+    const [count] = await Schedule.update({ status: 0 }, { where, transaction });
+    return count;
+}
+
+// Classrooms linked to the schedule, as an extra attribute of the query.
+const CLASSROOM_COUNT = literal('(SELECT COUNT(*)::int FROM "ClassroomSchedule" cs WHERE cs."scheduleId" = "Schedule"."id")');
+
+const DAY_SHORT = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Dom'];
+const dmy = (day: string) => day.split('-').reverse().join('/');
+
+// "Primaria 08:00 - 13:00", plus the days when they aren't Monday-Friday ("(Lun, Mié, Vie)") and the dates of a
+// temporary schedule ("del 01/12/2026 al 05/12/2026").
+function scheduleName(schedule: ScheduleAttributes): string {
+    const days = [...(schedule.days ?? DEFAULT_DAYS)].sort((a, b) => a - b);
+    let name = `${LEVEL_LABELS[schedule.level] ?? schedule.level} ${schedule.startTime.slice(0, 5)} - ${schedule.endTime.slice(0, 5)}`;
+    if (days.join() !== DEFAULT_DAYS.join()) name += ` (${days.map((day) => DAY_SHORT[day - 1]).join(', ')})`;
+    if (schedule.startDate && schedule.endDate) {
+        name += schedule.startDate === schedule.endDate
+            ? ` el ${dmy(schedule.startDate)}`
+            : ` del ${dmy(schedule.startDate)} al ${dmy(schedule.endDate)}`;
+    }
+    return name;
+}
+
+// Active schedules of one school, only id and name, by level and start time (for selects).
+// A SUPERADMIN must send schoolId; any other role gets its own school.
+export async function listSimple(schoolIdParam: unknown, currentUser?: UserInstance): Promise<ScheduleSimpleItem[]> {
+    const schoolId = resolveSchoolId(currentUser, schoolIdParam);
+    await expireTemporary(schoolId);
+    const schedules = await Schedule.findAll({
+        where: { schoolId, status: 1 },
+        order: [['level', 'ASC'], ['startTime', 'ASC'], ['id', 'ASC']],
     });
+    return schedules.map((schedule) => ({ id: schedule.id, name: scheduleName(schedule) }));
 }
 
 // Schedules of one school, by level and start time (not paginated: a school has only a few).
@@ -258,7 +319,7 @@ export async function expireTemporary(schoolIds?: string | string[], transaction
 // Optional filters: level; startTime (schedules starting at or after that hour); endTime (ending at or before it);
 // day (one or several, comma-separated: schedules that apply on any of them); type PERMANENT | TEMPORARY;
 // status ACTIVE | IN_PROGRESS | INACTIVE | ALL. Without status: the active ones (ACTIVE and IN_PROGRESS).
-export async function list(filters: ScheduleListFilters = {}, currentUser?: UserInstance): Promise<ScheduleItem[]> {
+export async function list(filters: ScheduleListFilters = {}, currentUser?: UserInstance): Promise<ScheduleListItem[]> {
     const schoolId = resolveSchoolId(currentUser, filters.schoolId);
     const where: WhereOptions<ScheduleAttributes> = { schoolId };
 
@@ -267,12 +328,9 @@ export async function list(filters: ScheduleListFilters = {}, currentUser?: User
     if (!isBlank(filters.endTime)) where.endTime = { [Op.lte]: parseTime('endTime', filters.endTime) };
     if (!isBlank(filters.day)) where.days = { [Op.overlap]: parseDays(filters.day) };
 
-    if (!isBlank(filters.type)) {
-        const type = String(filters.type).trim().toUpperCase();
-        if (type === 'PERMANENT') where.startDate = { [Op.is]: null };
-        else if (type === 'TEMPORARY') where.startDate = { [Op.not]: null };
-        else throw new HttpError(400, 'type debe ser PERMANENT o TEMPORARY');
-    }
+    const type = parseType(filters.type);
+    if (type === 'PERMANENT') where.startDate = { [Op.is]: null };
+    else if (type === 'TEMPORARY') where.startDate = { [Op.not]: null };
 
     const status = isBlank(filters.status) ? '' : String(filters.status).trim().toUpperCase();
     if (!['', 'ACTIVE', 'IN_PROGRESS', 'INACTIVE', 'ALL'].includes(status)) {
@@ -283,57 +341,45 @@ export async function list(filters: ScheduleListFilters = {}, currentUser?: User
 
     await expireTemporary(schoolId);
     const [schedules, context] = await Promise.all([
-        Schedule.findAll({ where, order: [['level', 'ASC'], ['startTime', 'ASC'], ['id', 'ASC']] }),
+        Schedule.findAll({
+            where,
+            attributes: { include: [[CLASSROOM_COUNT, 'classroomCount']] },
+            order: [['level', 'ASC'], ['startTime', 'ASC'], ['id', 'ASC']],
+        }),
         statusContext(schoolId),
     ]);
-    const items = schedules.map((schedule) => toItem(schedule, context));
+    const items = schedules.map((schedule) => ({
+        ...toItem(schedule, context),
+        classroomCount: Number(schedule.get('classroomCount') ?? 0),
+    }));
     return status === 'ACTIVE' || status === 'IN_PROGRESS' ? items.filter((item) => item.status === status) : items;
 }
 
-// Keeps "ClassroomSchedule" in line with the rule "every classroom of a school is linked to the ACTIVE schedules
-// of that school with the same level": removes the links to inactive schedules or of another level and adds the
-// missing ones. Runs for one school (or several) and is idempotent, so it's called after any change to the
-// schedules of a school or to its classrooms (create, level change).
-export async function syncClassroomLinks(schoolIds: string | string[], transaction?: Transaction): Promise<void> {
+// Classroom links are chosen explicitly (classroom create / update, see classroomService) and survive the schedule
+// being deactivated, deleted (soft) or expired. This only drops the links whose levels stopped matching: a schedule
+// whose level is neither the classroom's nor ALL. Runs for one school (or several) and is idempotent, so it's
+// called after a level change of a schedule or a classroom.
+export async function pruneClassroomLinks(schoolIds: string | string[], transaction?: Transaction): Promise<void> {
     const ids = [...new Set(Array.isArray(schoolIds) ? schoolIds : [schoolIds])].filter(Boolean);
     if (!ids.length) return;
-    const options = { replacements: { schoolIds: ids }, transaction };
 
     await sequelize.query(
         `DELETE FROM "ClassroomSchedule" cs
           USING "Classroom" c, "Schedule" s
           WHERE cs."schoolId" IN (:schoolIds) AND c."id" = cs."classroomId" AND s."id" = cs."scheduleId"
-            AND (s."status" <> 1 OR s."level" <> c."level"::text)`,
-        options,
-    );
-    await sequelize.query(
-        `INSERT INTO "ClassroomSchedule" ("classroomId", "scheduleId", "schoolId", "createdAt", "updatedAt")
-         SELECT c."id", s."id", c."schoolId", NOW(), NOW()
-           FROM "Classroom" c
-           JOIN "Schedule" s ON s."schoolId" = c."schoolId" AND s."level" = c."level"::text AND s."status" = 1
-          WHERE c."schoolId" IN (:schoolIds)
-         ON CONFLICT ("classroomId", "scheduleId") DO NOTHING`,
-        options,
+            AND s."level" <> :all AND s."level" <> c."level"::text`,
+        { replacements: { schoolIds: ids, all: ALL_LEVELS }, transaction },
     );
 }
 
-// Runs fn in the given transaction, or in a new one when none is passed.
-function inTransaction<T>(transaction: Transaction | undefined, fn: (t: Transaction) => Promise<T>): Promise<T> {
-    return transaction ? fn(transaction) : sequelize.transaction(fn);
-}
-
-// Creates the schedule and links it to the classrooms of its school with the same level.
+// Creates the schedule (without classrooms: they are linked from the classroom, see classroomService).
 export async function create(input: ScheduleInput, currentUser?: UserInstance, transaction?: Transaction): Promise<ScheduleItem> {
     const changes = parseCreateInput(input, currentUser);
-    const schedule = await inTransaction(transaction, async (t) => {
-        const created = await Schedule.create(changes, { transaction: t });
-        await syncClassroomLinks(created.schoolId, t);
-        return created;
-    }).catch(handleWriteError);
+    const schedule = await Schedule.create(changes, { transaction }).catch(handleWriteError);
     return toItem(schedule, await statusContext(schedule.schoolId, transaction));
 }
 
-// Creates the schedules and links each one to the classrooms of its school with the same level.
+// Creates the schedules (without classrooms: they are linked from the classroom, see classroomService).
 // With currentUser (API calls) an APP_ADMIN can only create schedules for its own school; without it (school
 // creation) each item must carry its schoolId.
 export async function bulkCreate(inputs: unknown, transaction?: Transaction, currentUser?: UserInstance): Promise<ScheduleItem[]> {
@@ -348,11 +394,7 @@ export async function bulkCreate(inputs: unknown, transaction?: Transaction, cur
         return parseCreateInput(input as ScheduleInput, currentUser);
     });
 
-    const schedules = await inTransaction(transaction, async (t) => {
-        const created = await Schedule.bulkCreate(changes, { transaction: t });
-        await syncClassroomLinks(created.map((schedule) => schedule.schoolId), t);
-        return created;
-    }).catch(handleWriteError);
+    const schedules = await Schedule.bulkCreate(changes, { transaction }).catch(handleWriteError);
     const schoolIds = [...new Set(schedules.map((schedule) => schedule.schoolId))];
     const contexts = new Map(await Promise.all(
         schoolIds.map(async (schoolId) => [schoolId, await statusContext(schoolId, transaction)] as const),
@@ -369,6 +411,35 @@ async function findManageable(id: string, currentUser?: UserInstance): Promise<S
     return schedule;
 }
 
+// One schedule (any status) with the classrooms linked to it, by name. APP_ADMIN / DOOR_STAFF only see the
+// schedules of their school (others answer 404).
+export async function get(id: string, currentUser?: UserInstance): Promise<ScheduleDetail> {
+    let schedule = await findManageable(id, currentUser);
+    if (await expireTemporary(schedule.schoolId)) schedule = await schedule.reload();
+
+    const [classrooms, context] = await Promise.all([
+        Classroom.findAll({
+            attributes: ['id', 'name', 'level', 'grade', 'section', 'status'],
+            include: [{ model: Schedule, as: 'schedules', attributes: [], where: { id: schedule.id }, through: { attributes: [] } }],
+            order: [['name', 'ASC'], ['id', 'ASC']],
+        }),
+        statusContext(schedule.schoolId),
+    ]);
+    return {
+        ...toItem(schedule, context),
+        classroomCount: classrooms.length,
+        classrooms: classrooms.map((classroom) => ({
+            id: classroom.id,
+            name: classroom.name,
+            level: classroom.level,
+            grade: classroom.grade,
+            section: classroom.section,
+            status: classroom.status,
+            statusLabel: CLASSROOM_STATUS_LABELS[classroom.status] ?? '',
+        })),
+    };
+}
+
 // The changes of an update merged over the current row, validated as a whole.
 function parseUpdate(schedule: ScheduleInstance, input: Partial<ScheduleInput>): ScheduleChanges {
     const changes = parseInput({ ...input, schoolId: undefined });
@@ -378,26 +449,27 @@ function parseUpdate(schedule: ScheduleInstance, input: Partial<ScheduleInput>):
         days: changes.days ?? schedule.days,
         startDate: changes.startDate !== undefined ? changes.startDate : schedule.startDate,
         endDate: changes.endDate !== undefined ? changes.endDate : schedule.endDate,
-    }, datesIn(changes));
+    }, datesIn(changes), parseType(input.type));
     return changes;
 }
 
 // Partial update of level, startTime, endTime, days and the dates (startDate null makes it permanent); the school
 // and the status can't change here (status: PATCH /:id/status). The result is validated as a whole and the
-// classroom links of the school are re-synced. Refused (409) while the schedule is IN_PROGRESS.
+// classroom links that stop being valid (level change) are removed. Refused (409) while the schedule is IN_PROGRESS.
 export async function update(id: string, input: ScheduleUpdateInput, currentUser?: UserInstance): Promise<ScheduleItem> {
     const schedule = await findManageable(id, currentUser);
     await assertNotInProgress(schedule);
     const changes = parseUpdate(schedule, input);
 
+    const levelChanged = changes.level !== undefined && changes.level !== schedule.level;
     await sequelize.transaction(async (t) => {
         await schedule.update(changes, { transaction: t });
-        await syncClassroomLinks(schedule.schoolId, t);
+        if (levelChanged) await pruneClassroomLinks(schedule.schoolId, t);
     }).catch(handleWriteError);
     return toItem(schedule, await statusContext(schedule.schoolId));
 }
 
-// Changes only the status (ACTIVE | INACTIVE) and re-syncs the classroom links. A temporary schedule whose endDate
+// Changes only the status (ACTIVE | INACTIVE); the classroom links are kept. A temporary schedule whose endDate
 // has passed can't be activated (its dates must be updated first), and one IN_PROGRESS can't be deactivated.
 export async function changeStatus(id: string, statusParam: unknown, currentUser?: UserInstance): Promise<ScheduleItem> {
     const schedule = await findManageable(id, currentUser);
@@ -407,25 +479,19 @@ export async function changeStatus(id: string, statusParam: unknown, currentUser
     }
     if (schedule.status !== status) {
         await assertNotInProgress(schedule);
-        await sequelize.transaction(async (t) => {
-            await schedule.update({ status }, { transaction: t });
-            await syncClassroomLinks(schedule.schoolId, t);
-        }).catch(handleWriteError);
+        await schedule.update({ status }).catch(handleWriteError);
     }
     return toItem(schedule, await statusContext(schedule.schoolId));
 }
 
-// Soft delete (status 0), like the rest of the schedule flows; its classroom links are removed.
+// Soft delete (status 0), like the rest of the schedule flows; its classroom links are kept.
 // Refused (409) while the schedule is IN_PROGRESS.
 export async function remove(id: string, currentUser?: UserInstance): Promise<void> {
     const schedule = await findManageable(id, currentUser);
     if (schedule.status !== 1) throw new HttpError(404, 'Horario no encontrado');
     await assertNotInProgress(schedule);
 
-    await sequelize.transaction(async (t) => {
-        await schedule.update({ status: 0 }, { transaction: t });
-        await syncClassroomLinks(schedule.schoolId, t);
-    }).catch(handleWriteError);
+    await schedule.update({ status: 0 }).catch(handleWriteError);
 }
 
 // Replaces the active schedules of a school with `inputs` (the full list, as sent by PUT /api/schools/:id):
@@ -463,6 +529,7 @@ export async function syncBySchool(schoolId: string, inputs: unknown, transactio
             startTime: fields.startTime,
             endTime: fields.endTime,
             days: fields.days,
+            type: fields.type,
             startDate: fields.startDate,
             endDate: fields.endDate,
         };
@@ -489,7 +556,7 @@ export async function syncBySchool(schoolId: string, inputs: unknown, transactio
         if (removedIds.length) await Schedule.update({ status: 0 }, { where: { id: removedIds }, transaction });
         for (const [schedule, changes] of toUpdate) await schedule.update(changes, { transaction });
         if (toCreate.length) await Schedule.bulkCreate(toCreate, { transaction });
-        await syncClassroomLinks(schoolId, transaction);
+        await pruneClassroomLinks(schoolId, transaction);
     } catch (err) {
         handleWriteError(err);
     }
@@ -504,9 +571,8 @@ function changesSomething(schedule: ScheduleInstance, changes: ScheduleChanges):
 }
 
 // Soft delete of every active schedule of a school (status 0), used when the school is deactivated.
-// Their classroom links are removed too.
+// Their classroom links are kept.
 export async function removeBySchool(schoolId: string, transaction?: Transaction): Promise<number> {
     const [count] = await Schedule.update({ status: 0 }, { where: { schoolId, status: 1 }, transaction });
-    await syncClassroomLinks(schoolId, transaction);
     return count;
 }

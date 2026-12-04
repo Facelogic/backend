@@ -207,7 +207,7 @@ const faceParameterProps = {
 const timePattern = String.raw`^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$`;
 
 const scheduleFields = {
-  level: { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY'] },
+  level: { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY', 'ALL'], description: 'ALL (o TODOS): horario para todos los niveles' },
   startTime: {
     type: 'string',
     pattern: timePattern,
@@ -224,14 +224,22 @@ const scheduleFields = {
       'Días de la semana en que aplica el horario (también se aceptan números 1 = lunes ... 7 = domingo). ' +
       'Por defecto, de lunes a viernes.',
   },
+  type: {
+    type: 'string',
+    enum: ['PERMANENT', 'TEMPORARY'],
+    description:
+      'Tipo de horario. PERMANENT: sin fechas (si se envían startDate/endDate responde 400; al actualizar borra las ' +
+      'fechas). TEMPORARY: requiere startDate (enviada o ya guardada en el horario). Si se omite, lo deciden las ' +
+      'fechas: con startDate es TEMPORARY, sin ella PERMANENT.',
+  },
   startDate: {
     type: 'string',
     format: 'date',
     nullable: true,
     example: '2026-12-15',
     description:
-      'Solo para horarios temporales (yyyy-mm-dd, hora de Lima). Si se omite, el horario es permanente; ' +
-      'al actualizar, null lo vuelve permanente.',
+      'Primer día del horario temporal (yyyy-mm-dd, hora de Lima). Obligatorio con type TEMPORARY. Si se omite ' +
+      '(y no hay type), el horario es permanente; al actualizar, null lo vuelve permanente.',
   },
   endDate: {
     type: 'string',
@@ -334,8 +342,9 @@ const openapi = {
       name: 'Classrooms',
       description:
         'Aulas del colegio de la sesión (SUPERADMIN indica schoolId; APP_ADMIN: su colegio). Un alumno pertenece a una sola aula ' +
-        '(`Student.classroomId`); un aula puede tener varios alumnos. Cada aula recibe automáticamente los horarios activos ' +
-        'de su colegio con su mismo nivel (un aula puede tener varios horarios y un horario varias aulas, siempre del mismo colegio).',
+        '(`Student.classroomId`); un aula puede tener varios alumnos. Un aula puede tener varios horarios y un horario varias aulas ' +
+        '(se eligen con `scheduleIds` al crear o editar el aula: horarios del mismo colegio y del mismo nivel o de nivel ALL). ' +
+        'Las relaciones se mantienen aunque el horario se desactive, elimine o venza.',
     },
     {
       name: 'Shifts',
@@ -346,8 +355,8 @@ const openapi = {
     {
       name: 'Schedules',
       description:
-        'Horarios por nivel de cada colegio (lectura: SUPERADMIN, APP_ADMIN y DOOR_STAFF; creación: solo SUPERADMIN). Cada horario activo se aplica automáticamente a todas las aulas ' +
-        'de su colegio con el mismo nivel.',
+        'Horarios por nivel de cada colegio (lectura: SUPERADMIN, APP_ADMIN y DOOR_STAFF; creación: solo SUPERADMIN). Un horario puede estar relacionado ' +
+        'con varias aulas de su colegio y nivel; un horario de nivel ALL sirve para aulas de cualquier nivel (la relación se elige desde /api/classrooms).',
     },
     {
       name: 'School Settings',
@@ -665,8 +674,8 @@ const openapi = {
               'Lista completa de horarios del colegio (si se omite, no se tocan). Los que traen id de un horario activo ' +
               'del colegio se actualizan, los que no traen id se crean y los horarios activos que no aparecen pasan a status 0. ' +
               'Un arreglo vacío desactiva todos. Se aplica en la misma transacción que los datos del colegio. ' +
-              'Las aulas se revinculan según su nivel: los horarios nuevos se les agregan, los desactivados se les quitan ' +
-              'y un horario que cambia de nivel pasa a las aulas del nuevo nivel.',
+              'Los horarios nuevos se crean sin aulas y los desactivados mantienen sus aulas; a un horario que cambia de nivel ' +
+              '(salvo a ALL) se le quitan las aulas de otro nivel.',
             items: ref('UpdateSchoolScheduleInput'),
           },
         },
@@ -700,9 +709,13 @@ const openapi = {
           lastName: { type: 'string', example: 'Ramírez Torres' },
           documentType: nullableString({ example: 'DNI' }),
           document: nullableString({ example: '71234567' }),
-          level: { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY'] },
-          grade: { type: 'string', example: '3' },
-          section: nullableString({ example: 'A' }),
+          level: { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY'], description: 'Nivel del aula' },
+          age: { type: 'integer', nullable: true, example: 8, description: 'Edad en años, calculada con birthDate' },
+          address: nullableString({ example: 'Av. Los Olivos 123, Lima' }),
+          classroomId: nullableString({ format: 'uuid' }),
+          classroom: nullableString({ example: '3° A Primaria', description: 'Nombre del aula' }),
+          grade: nullableString({ example: '3', description: 'Grado del aula' }),
+          section: nullableString({ example: 'A', description: 'Sección del aula' }),
           canLeaveAlone: { type: 'boolean' },
           school: { type: 'string' },
         },
@@ -716,9 +729,14 @@ const openapi = {
           documentTypeId: nullableString({ format: 'uuid' }),
           documentType: nullableString(),
           document: nullableString(),
-          level: { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY'] },
-          grade: { type: 'string' },
-          section: nullableString(),
+          level: { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY'], description: 'Nivel del aula' },
+          birthDate: nullableString({ format: 'date', example: '2018-04-15' }),
+          age: { type: 'integer', nullable: true, example: 8, description: 'Edad en años, calculada con birthDate' },
+          address: nullableString(),
+          classroomId: nullableString({ format: 'uuid' }),
+          classroom: nullableString({ description: 'Nombre del aula' }),
+          grade: nullableString({ description: 'Grado del aula' }),
+          section: nullableString({ description: 'Sección del aula' }),
           canLeaveAlone: { type: 'boolean' },
           badgeCode: { type: 'string', example: 'EST-K7M2Q9XA' },
           schoolId: { type: 'string', format: 'uuid' },
@@ -729,7 +747,9 @@ const openapi = {
       StudentRequest: {
         type: 'object',
         description:
-          'En POST son obligatorios firstName, lastName, level y grade (y schoolId si es SUPERADMIN; APP_ADMIN usa su colegio). ' +
+          'En POST son obligatorios firstName, lastName, birthDate, address y classroomId (y schoolId si es SUPERADMIN; APP_ADMIN usa su colegio). ' +
+          'Un alumno pertenece a una sola aula: debe ser un aula habilitada de su colegio con capacidad disponible; su nivel, grado y sección ' +
+          'son los del aula (enviar otro classroomId en PUT lo cambia de aula). ' +
           'En PUT solo se cambian los campos enviados (schoolId se ignora); null o vacío limpia los opcionales. ' +
           'document es opcional; si se envía requiere documentTypeId y debe tener la longitud del tipo (DNI 8, ...).',
         properties: {
@@ -737,13 +757,9 @@ const openapi = {
           lastName: { type: 'string', maxLength: 80, example: 'Ramírez Torres' },
           documentTypeId: nullableString({ format: 'uuid' }),
           document: nullableString({ maxLength: 12, example: '71234567' }),
-          level: {
-            type: 'string',
-            enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY', 'INICIAL', 'PRIMARIA', 'SECUNDARIA'],
-            description: 'Se guarda como PRESCHOOL / PRIMARY / SECONDARY',
-          },
-          grade: { type: 'string', maxLength: 20, example: '3' },
-          section: nullableString({ maxLength: 10, example: 'A' }),
+          birthDate: { type: 'string', format: 'date', example: '2018-04-15', description: 'YYYY-MM-DD, no futura; la edad se calcula con ella' },
+          address: { type: 'string', maxLength: 200, example: 'Av. Los Olivos 123, Lima' },
+          classroomId: { type: 'string', format: 'uuid', description: 'Aula del alumno (una sola)' },
           canLeaveAlone: { type: 'boolean', default: false, description: 'Si puede salir solo del colegio' },
           schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN, solo en POST' },
         },
@@ -1108,6 +1124,7 @@ const openapi = {
           staffId: { type: 'string', format: 'uuid', nullable: true, description: 'Tutor (personal del colegio)' },
           tutor: { type: 'string', nullable: true, example: 'Carlos Mendoza Ríos', description: 'Nombre completo del tutor' },
           students: { type: 'integer', example: 25, description: 'Total de alumnos relacionados al aula' },
+          scheduleCount: { type: 'integer', example: 2, description: 'Total de horarios relacionados al aula' },
           capacity: { type: 'integer', nullable: true, example: 30, description: 'Máximo de alumnos permitidos' },
           status: { type: 'integer', enum: [0, 1], description: '0 = inhabilitado, 1 = habilitado' },
           statusLabel: { type: 'string', example: 'Habilitado' },
@@ -1119,6 +1136,7 @@ const openapi = {
           {
             type: 'object',
             properties: {
+              schedules: { type: 'array', items: ref('ScheduleItem'), description: 'Horarios relacionados, por hora de inicio' },
               schoolId: { type: 'string', format: 'uuid' },
               createdAt: { type: 'string', format: 'date-time' },
               updatedAt: { type: 'string', format: 'date-time' },
@@ -1148,6 +1166,15 @@ const openapi = {
             maximum: 1000,
             nullable: true,
             description: 'Máximo de alumnos (opcional; null o vacío lo quita). No puede ser menor que los alumnos actuales.',
+          },
+          scheduleIds: {
+            type: 'array',
+            items: { type: 'string', format: 'uuid' },
+            nullable: true,
+            description:
+              'Horarios del aula (opcional): del mismo colegio y del mismo nivel que el aula (o de nivel ALL). ' +
+              'Un horario nuevo para el aula debe estar activo; uno ya relacionado se puede mantener aunque esté inactivo. ' +
+              'En PUT reemplaza los horarios relacionados ([] o null los quita todos; sin enviar, no cambian).',
           },
           status: { type: 'integer', enum: [0, 1], default: 1, description: '0 = inhabilitado, 1 = habilitado' },
           schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN (obligatorio en POST)' },
@@ -1300,6 +1327,41 @@ const openapi = {
               'en un día en que aplica (hora de Lima). Mientras tanto no se puede modificar, cambiar de estado ni eliminar.',
           },
         },
+      },
+      ScheduleListItem: {
+        allOf: [
+          ref('ScheduleItem'),
+          {
+            type: 'object',
+            properties: { classroomCount: { type: 'integer', example: 4, description: 'Total de aulas relacionadas al horario' } },
+          },
+        ],
+      },
+      ScheduleDetail: {
+        allOf: [
+          ref('ScheduleListItem'),
+          {
+            type: 'object',
+            properties: {
+              classrooms: {
+                type: 'array',
+                description: 'Aulas relacionadas, por nombre',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string', format: 'uuid' },
+                    name: { type: 'string', example: '1° A Primaria' },
+                    level: { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY'] },
+                    grade: { type: 'string', example: '1°' },
+                    section: { type: 'string', example: 'A' },
+                    status: { type: 'integer', enum: [0, 1], description: '0 = inhabilitado, 1 = habilitado' },
+                    statusLabel: { type: 'string', example: 'Habilitado' },
+                  },
+                },
+              },
+            },
+          },
+        ],
       },
       UpdateScheduleRequest: {
         type: 'object',
@@ -1986,12 +2048,38 @@ const openapi = {
     // ---- Stations
     // ---- Shifts
     // ---- Classrooms
+    '/api/classrooms/simple': {
+      get: {
+        tags: ['Classrooms'],
+        summary: 'Listado simple de aulas del colegio',
+        description:
+          'Aulas habilitadas del colegio (las que se pueden asignar a un alumno), solo id y nombre, ordenadas por nombre (sin paginar). ' +
+          'APP_ADMIN / DOOR_STAFF reciben las de su colegio (`schoolId` se ignora); SUPERADMIN debe enviar `schoolId`.',
+        security: bearer,
+        parameters: [query('schoolId', { type: 'string', format: 'uuid' }, 'Obligatorio solo para SUPERADMIN')],
+        responses: {
+          200: ok('Aulas habilitadas del colegio', {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', format: 'uuid' },
+                name: { type: 'string', example: '3° A Primaria' },
+              },
+            },
+          }),
+          400: errorResponse('schoolId faltante o inválido (SUPERADMIN)'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+        },
+      },
+    },
     '/api/classrooms': {
       get: {
         tags: ['Classrooms'],
         summary: 'Listar aulas del colegio (paginado)',
         description:
-          'Aulas del colegio de la sesión ordenadas por nombre, con el tutor y el total de alumnos. SUPERADMIN debe indicar `schoolId`.',
+          'Aulas del colegio de la sesión ordenadas por nombre, con el tutor, el total de alumnos y el total de horarios relacionados. SUPERADMIN debe indicar `schoolId`.',
         security: bearer,
         parameters: [
           query('name', { type: 'string' }, 'Parte del nombre del aula (sin distinguir mayúsculas)'),
@@ -2012,7 +2100,7 @@ const openapi = {
       post: {
         tags: ['Classrooms'],
         summary: 'Crear aula',
-        description: 'El aula recibe automáticamente los horarios activos de su colegio con su mismo nivel.',
+        description: 'Opcionalmente se relaciona con horarios (`scheduleIds`): activos, del mismo colegio y del mismo nivel que el aula (o de nivel ALL).',
         security: bearer,
         requestBody: { required: true, content: json('ClassroomRequest') },
         responses: {
@@ -2020,7 +2108,7 @@ const openapi = {
           400: errorResponse('Datos inválidos o colegio inexistente'),
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
-          404: errorResponse('Tutor no encontrado en el colegio'),
+          404: errorResponse('Tutor u horario no encontrado en el colegio'),
           409: errorResponse('Ya existe un aula con ese nombre en el colegio'),
         },
       },
@@ -2029,6 +2117,7 @@ const openapi = {
       get: {
         tags: ['Classrooms'],
         summary: 'Obtener aula',
+        description: 'Incluye los horarios relacionados al aula (`schedules`).',
         security: bearer,
         parameters: [idParam],
         responses: {
@@ -2043,7 +2132,8 @@ const openapi = {
         summary: 'Actualizar aula',
         description:
           'Solo se cambian los campos enviados (staffId / capacity en null o vacío los quitan). El colegio no se puede cambiar. ' +
-          'Si cambia el nivel, sus horarios se reemplazan por los horarios activos del nuevo nivel.',
+          '`scheduleIds` reemplaza los horarios relacionados ([] o null los quita). Si cambia el nivel sin enviar `scheduleIds`, ' +
+          'se quitan los horarios del nivel anterior (los de nivel ALL se mantienen).',
         security: bearer,
         parameters: [idParam],
         requestBody: { required: true, content: json('ClassroomRequest') },
@@ -2052,7 +2142,7 @@ const openapi = {
           400: errorResponse('Datos inválidos'),
           401: unauthorized,
           403: forbidden,
-          404: errorResponse('Aula o tutor no encontrado (o de otro colegio)'),
+          404: errorResponse('Aula, tutor u horario no encontrado (o de otro colegio)'),
           409: errorResponse('Nombre repetido en el colegio o capacidad menor que los alumnos actuales'),
         },
       },
@@ -2555,6 +2645,7 @@ const openapi = {
         parameters: [
           query('name', { type: 'string' }, 'Parte de los nombres, apellidos o nombre completo (sin distinguir mayúsculas)'),
           query('level', { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY', 'INICIAL', 'PRIMARIA', 'SECUNDARIA'] }, 'Nivel'),
+          query('classroomId', { type: 'string', format: 'uuid' }, 'Aula exacta'),
           query('schoolId', { type: 'string', format: 'uuid' }, 'Colegio exacto (solo SUPERADMIN)'),
           ...paginationParams,
         ],
@@ -2573,10 +2664,10 @@ const openapi = {
         requestBody: { required: true, content: json('StudentRequest') },
         responses: {
           201: okId('Id del estudiante creado'),
-          400: errorResponse('Datos inválidos, documento con longitud incorrecta o FK inexistente'),
+          400: errorResponse('Datos inválidos, documento con longitud incorrecta, aula inexistente / de otro colegio / inhabilitada o FK inexistente'),
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
-          409: errorResponse('Documento ya registrado en el colegio'),
+          409: errorResponse('Documento ya registrado en el colegio o aula sin capacidad'),
         },
       },
     },
@@ -2586,12 +2677,14 @@ const openapi = {
         summary: 'Exportar estudiantes (Excel)',
         description:
           'Todos los estudiantes que cumplen los filtros, sin paginar, como filas planas listas para una hoja de Excel. ' +
-          'Mismas reglas que el listado. Columnas: Apellidos, Nombres, Tipo de documento, Documento, Nivel, Grado, Sección, ' +
+          'Mismas reglas que el listado. Columnas: Apellidos, Nombres, Tipo de documento, Documento, Nivel, Aula, Grado, Sección, Fecha de nacimiento, ' +
+          'Edad, Dirección, ' +
           'Puede salir solo, Código de carné, Colegio, Fecha de registro.',
         security: bearer,
         parameters: [
           query('name', { type: 'string' }, 'Parte de los nombres, apellidos o nombre completo'),
           query('level', { type: 'string', enum: ['PRESCHOOL', 'PRIMARY', 'SECONDARY', 'INICIAL', 'PRIMARIA', 'SECUNDARIA'] }, 'Nivel'),
+          query('classroomId', { type: 'string', format: 'uuid' }, 'Aula exacta'),
           query('schoolId', { type: 'string', format: 'uuid' }, 'Colegio exacto (solo SUPERADMIN)'),
         ],
         responses: {
@@ -2623,11 +2716,11 @@ const openapi = {
         requestBody: { required: true, content: json('StudentRequest') },
         responses: {
           200: okId('Id del estudiante actualizado'),
-          400: errorResponse('Datos inválidos, documento con longitud incorrecta o FK inexistente'),
+          400: errorResponse('Datos inválidos, documento con longitud incorrecta, aula inexistente / de otro colegio / inhabilitada o FK inexistente'),
           401: unauthorized,
           403: forbidden,
           404: errorResponse('Estudiante no encontrado (o de otro colegio)'),
-          409: errorResponse('Documento ya registrado en el colegio'),
+          409: errorResponse('Documento ya registrado en el colegio o aula sin capacidad'),
         },
       },
       delete: {
@@ -2920,6 +3013,34 @@ const openapi = {
     },
 
     // ---- Schedules
+    '/api/schedules/simple': {
+      get: {
+        tags: ['Schedules'],
+        summary: 'Listado simple de horarios del colegio',
+        description:
+          'Horarios activos del colegio, solo id y nombre, ordenados por nivel y hora de inicio (sin paginar). ' +
+          'El nombre se arma con el nivel y las horas, más los días si no son lunes a viernes y las fechas si es temporal ' +
+          '(p. ej. `Primaria 08:00 - 13:00`, `Inicial 08:00 - 12:00 (Lun, Mié, Vie) del 10/12/2026 al 20/12/2026`). ' +
+          'APP_ADMIN / DOOR_STAFF reciben los de su colegio (`schoolId` se ignora); SUPERADMIN debe enviar `schoolId`.',
+        security: bearer,
+        parameters: [query('schoolId', { type: 'string', format: 'uuid' }, 'Obligatorio solo para SUPERADMIN')],
+        responses: {
+          200: ok('Horarios activos del colegio', {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', format: 'uuid' },
+                name: { type: 'string', example: 'Primaria 08:00 - 13:00' },
+              },
+            },
+          }),
+          400: errorResponse('schoolId faltante o inválido (SUPERADMIN)'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+        },
+      },
+    },
     '/api/schedules': {
       get: {
         tags: ['Schedules'],
@@ -2948,7 +3069,7 @@ const openapi = {
           ),
         ],
         responses: {
-          200: ok('Horarios del colegio', { type: 'array', items: ref('ScheduleItem') }),
+          200: ok('Horarios del colegio, con el total de aulas relacionadas', { type: 'array', items: ref('ScheduleListItem') }),
           400: errorResponse('schoolId faltante o inválido (SUPERADMIN), o filtro inválido (level, hora, day, type, status)'),
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
@@ -2958,7 +3079,7 @@ const openapi = {
         tags: ['Schedules'],
         summary: 'Crear horario (SUPERADMIN / APP_ADMIN)',
         description:
-          'El horario se aplica a todas las aulas de su colegio con el mismo nivel (en la misma transacción). ' +
+          'Se crea sin aulas: las aulas se relacionan con el horario desde POST/PUT /api/classrooms (`scheduleIds`). ' +
           'SUPERADMIN debe enviar `schoolId`; APP_ADMIN crea siempre en su colegio (`schoolId` se ignora). ' +
           'Sin `days` aplica de lunes a viernes; sin `startDate` es permanente. Con `startDate` (y opcionalmente ' +
           '`endDate`) es temporal: solo aplica en esas fechas y al pasar `endDate` queda INACTIVE. ' +
@@ -2978,7 +3099,7 @@ const openapi = {
         tags: ['Schedules'],
         summary: 'Crear varios horarios (SUPERADMIN / APP_ADMIN)',
         description:
-          'Todos o ninguno (una sola transacción). Cada horario se aplica a las aulas de su colegio con el mismo nivel. ' +
+          'Todos o ninguno (una sola transacción). Se crean sin aulas (se relacionan desde /api/classrooms). ' +
           'APP_ADMIN crea siempre en su colegio (`schoolId` se ignora).',
         security: bearer,
         requestBody: {
@@ -2994,12 +3115,25 @@ const openapi = {
       },
     },
     '/api/schedules/{id}': {
+      get: {
+        tags: ['Schedules'],
+        summary: 'Obtener horario (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
+        description: 'Horario (cualquier estado) con las aulas relacionadas (`classrooms`).',
+        security: bearer,
+        parameters: [idParam],
+        responses: {
+          200: ok('Horario', ref('ScheduleDetail')),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Horario no encontrado (o de otro colegio)'),
+        },
+      },
       put: {
         tags: ['Schedules'],
         summary: 'Actualizar horario (SUPERADMIN / APP_ADMIN)',
         description:
           'Solo se cambian los campos enviados (level, startTime, endTime, days, startDate, endDate); el resultado se ' +
-          'valida completo y se resincronizan las aulas del colegio enlazadas al horario. `startDate: null` lo vuelve ' +
+          'valida completo; si cambia el nivel (y no es ALL) se quitan las aulas relacionadas de otro nivel. `startDate: null` lo vuelve ' +
           'permanente. El colegio no se puede cambiar; el estado se cambia con PATCH /api/schedules/{id}/status. ' +
           'No se permite mientras el horario está IN_PROGRESS (recojo en curso).',
         security: bearer,
@@ -3018,7 +3152,7 @@ const openapi = {
         tags: ['Schedules'],
         summary: 'Eliminar horario (SUPERADMIN / APP_ADMIN)',
         description:
-          'Eliminación lógica (status INACTIVE); se quitan sus enlaces con las aulas. ' +
+          'Eliminación lógica (status INACTIVE); sus relaciones con las aulas se mantienen. ' +
           'No se permite mientras el horario está IN_PROGRESS (recojo en curso).',
         security: bearer,
         parameters: [idParam],
@@ -3036,7 +3170,7 @@ const openapi = {
         tags: ['Schedules'],
         summary: 'Cambiar estado de un horario (SUPERADMIN / APP_ADMIN)',
         description:
-          'Activa o desactiva el horario y resincroniza sus aulas. Un horario temporal cuyo endDate ya pasó no se ' +
+          'Activa o desactiva el horario; sus aulas relacionadas se mantienen. Un horario temporal cuyo endDate ya pasó no se ' +
           'puede activar (primero hay que actualizar sus fechas), y uno IN_PROGRESS no se puede desactivar.',
         security: bearer,
         parameters: [idParam],
@@ -3286,5 +3420,15 @@ const openapi = {
     },
   },
 };
+
+// Swagger UI shows the sections (tags), the endpoints of each one (by path) and the schemas in the order of the
+// spec, so they're sorted alphabetically here instead of by hand.
+const byName = (a: string, b: string) => a.localeCompare(b, 'es', { sensitivity: 'base' });
+const sortKeys = <T extends Record<string, unknown>>(object: T): T =>
+  Object.fromEntries(Object.entries(object).sort(([a], [b]) => byName(a, b))) as T;
+
+openapi.tags.sort((a, b) => byName(a.name, b.name));
+openapi.paths = sortKeys(openapi.paths);
+openapi.components.schemas = sortKeys(openapi.components.schemas);
 
 export default openapi;

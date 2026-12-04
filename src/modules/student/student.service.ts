@@ -1,11 +1,12 @@
 import crypto from "node:crypto";
 import { col, fn, ForeignKeyConstraintError, Op, UniqueConstraintError, where as sqlWhere, type WhereOptions } from "sequelize";
-import { DocumentType, School, Student } from "../../db/models/index.ts";
+import { ClassroomStatus } from "../../constants/classroom-status.ts";
+import { Classroom, DocumentType, School, Student } from "../../db/models/index.ts";
 import { dateOrEmpty, LEVEL_LABELS, textOrEmpty, yesNo, type ExportRow } from "../../helper/export.helper.ts";
 import type { StudentAttributes, StudentCreationAttributes, StudentInstance } from "../../interfaces/models/student.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import type { StudentDetail, StudentInput, StudentListFilters, StudentListItem } from "../../interfaces/student.interface.ts";
-import { formattedDate } from "../../utils/date.util.ts";
+import { formattedDate, limaIsoDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { parsePagination, toPaginated, type Paginated } from "../../utils/pagination.util.ts";
 import { containsPattern, isUuid } from "../../utils/text.util.ts";
@@ -19,9 +20,32 @@ type StudentChanges = Partial<Omit<StudentAttributes, 'id' | 'createdAt' | 'upda
 const TEXT_FIELDS = {
     firstName: { max: 80, required: true },
     lastName: { max: 80, required: true },
-    grade: { max: 20, required: true },
-    section: { max: 10, required: false },
+    address: { max: 200, required: true },
 } as const satisfies Record<string, { max: number; required: boolean }>;
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const MAX_AGE = 30;
+
+// "YYYY-MM-DD", a real date, not in the future and at most MAX_AGE years ago (Lima's today).
+function parseBirthDate(value: unknown): string {
+    const text = String(value ?? '').trim();
+    if (!text) throw new HttpError(400, 'birthDate es obligatorio');
+    const match = DATE_RE.exec(text);
+    const date = match ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) : null;
+    if (!date || date.toISOString().slice(0, 10) !== text) throw new HttpError(400, 'birthDate debe tener el formato YYYY-MM-DD');
+    const today = limaIsoDate(new Date());
+    if (text > today) throw new HttpError(400, 'birthDate no puede ser una fecha futura');
+    if (ageOn(text, today) > MAX_AGE) throw new HttpError(400, `birthDate no puede ser de hace más de ${MAX_AGE} años`);
+    return text;
+}
+
+// Whole years between two "YYYY-MM-DD" dates.
+function ageOn(birthDate: string, today: string): number {
+    const years = Number(today.slice(0, 4)) - Number(birthDate.slice(0, 4));
+    return today.slice(5) < birthDate.slice(5) ? years - 1 : years;
+}
+
+const ageOf = (birthDate: string | null) => (birthDate ? ageOn(birthDate, limaIsoDate(new Date())) : null);
 
 // Validates the fields present in the body. With partial = false (create) the required ones must be there.
 function parseInput(input: StudentInput, partial: boolean): StudentChanges {
@@ -40,7 +64,13 @@ function parseInput(input: StudentInput, partial: boolean): StudentChanges {
         changes[field] = value;
     }
 
-    if (input.level !== undefined || !partial) changes.level = parseLevel(input.level);
+    if (input.birthDate !== undefined || !partial) changes.birthDate = parseBirthDate(input.birthDate);
+    if (input.classroomId !== undefined || !partial) {
+        const classroomId = String(input.classroomId ?? '').trim();
+        if (!classroomId) throw new HttpError(400, 'classroomId es obligatorio');
+        if (!isUuid(classroomId)) throw new HttpError(400, 'classroomId inválido');
+        changes.classroomId = classroomId;
+    }
     if (input.canLeaveAlone !== undefined) changes.canLeaveAlone = parseBoolean('canLeaveAlone', input.canLeaveAlone);
     else if (!partial) changes.canLeaveAlone = false;
 
@@ -72,10 +102,26 @@ async function checkDocument(changes: StudentChanges, current?: StudentInstance)
     if (document.length !== type.size) throw new HttpError(400, `${type.name} debe tener ${type.size} caracteres`);
 }
 
+// The classroom must be an enabled one of the student's school with room left (the student itself not counted).
+// A student belongs to a single classroom; its level is the classroom's.
+async function checkClassroom(changes: StudentChanges, schoolId: string, current?: StudentInstance): Promise<void> {
+    if (!changes.classroomId || changes.classroomId === current?.classroomId) return;
+    const classroom = await Classroom.findByPk(changes.classroomId);
+    if (!classroom || classroom.schoolId !== schoolId) throw new HttpError(400, 'Aula no encontrada en el colegio');
+    if (classroom.status !== ClassroomStatus.ENABLED) throw new HttpError(400, 'El aula está inhabilitada');
+    if (classroom.capacity !== null) {
+        const students = await Student.count({ where: { classroomId: classroom.id, active: true } });
+        if (students >= classroom.capacity) {
+            throw new HttpError(409, `El aula ${classroom.name} ya tiene ${students} alumno(s) (capacidad ${classroom.capacity})`);
+        }
+    }
+    changes.level = classroom.level;
+}
+
 function handleWriteError(err: unknown): never {
     if (err instanceof HttpError) throw err;
     if (err instanceof UniqueConstraintError) throw new HttpError(409, 'El documento ya está registrado en el colegio');
-    if (err instanceof ForeignKeyConstraintError) throw new HttpError(400, 'Colegio o tipo de documento no encontrado');
+    if (err instanceof ForeignKeyConstraintError) throw new HttpError(400, 'Colegio, aula o tipo de documento no encontrado');
     throw new HttpError(500, (err as Error).message);
 }
 
@@ -89,6 +135,7 @@ function generateBadgeCode(): string {
 const includes = [
     { model: School, as: 'school', attributes: ['name'] },
     { model: DocumentType, as: 'documentType', attributes: ['name'] },
+    { model: Classroom, as: 'classroom', attributes: ['name', 'grade', 'section'] },
 ];
 
 // Loads an active student the current user can manage (same school unless SUPERADMIN), or 404.
@@ -131,6 +178,12 @@ function buildConditions(filters: StudentListFilters, currentUser: UserInstance)
 
     if (String(filters.level ?? '').trim()) conditions.push({ level: parseLevel(filters.level) });
 
+    const classroomId = String(filters.classroomId ?? '').trim();
+    if (classroomId) {
+        if (!isUuid(classroomId)) throw new HttpError(400, 'classroomId inválido');
+        conditions.push({ classroomId });
+    }
+
     return conditions;
 }
 
@@ -144,8 +197,12 @@ function toListItem(student: StudentInstance): StudentListItem {
         documentType: student.documentType?.name ?? null,
         document: student.document,
         level: student.level,
-        grade: student.grade,
-        section: student.section,
+        age: ageOf(student.birthDate),
+        address: student.address,
+        classroomId: student.classroomId,
+        classroom: student.classroom?.name ?? null,
+        grade: student.classroom?.grade ?? null,
+        section: student.classroom?.section ?? null,
         canLeaveAlone: student.canLeaveAlone,
         school: student.school?.name ?? '',
     };
@@ -181,8 +238,12 @@ export async function exportAll(filters: StudentListFilters = {}, currentUser?: 
         'Tipo de documento': student.documentType?.name ?? '',
         'Documento': textOrEmpty(student.document),
         'Nivel': LEVEL_LABELS[student.level] ?? student.level,
-        'Grado': student.grade,
-        'Sección': textOrEmpty(student.section),
+        'Aula': textOrEmpty(student.classroom?.name),
+        'Grado': textOrEmpty(student.classroom?.grade),
+        'Sección': textOrEmpty(student.classroom?.section),
+        'Fecha de nacimiento': student.birthDate ? student.birthDate.split('-').reverse().join('/') : '',
+        'Edad': ageOf(student.birthDate) ?? '',
+        'Dirección': textOrEmpty(student.address),
         'Puede salir solo': yesNo(student.canLeaveAlone),
         'Código de carné': student.badgeCode,
         'Colegio': student.school?.name ?? '',
@@ -201,8 +262,13 @@ export async function get(id: string, currentUser?: UserInstance): Promise<Stude
         documentType: student.documentType?.name ?? null,
         document: student.document,
         level: student.level,
-        grade: student.grade,
-        section: student.section,
+        birthDate: student.birthDate,
+        age: ageOf(student.birthDate),
+        address: student.address,
+        classroomId: student.classroomId,
+        classroom: student.classroom?.name ?? null,
+        grade: student.classroom?.grade ?? null,
+        section: student.classroom?.section ?? null,
         canLeaveAlone: student.canLeaveAlone,
         badgeCode: student.badgeCode,
         schoolId: student.schoolId,
@@ -211,13 +277,15 @@ export async function get(id: string, currentUser?: UserInstance): Promise<Stude
     };
 }
 
-// Required: firstName, lastName, level, grade (and schoolId for SUPERADMIN; other roles use their own school).
-// Optional: documentTypeId + document, section, canLeaveAlone (false by default). The badge code is generated.
+// Required: firstName, lastName, birthDate, address, classroomId (and schoolId for SUPERADMIN; other roles use their
+// own school). Optional: documentTypeId + document, canLeaveAlone (false by default). The level comes from the
+// classroom and the badge code is generated.
 export async function create(input: StudentInput, currentUser?: UserInstance): Promise<string> {
     if (!currentUser) throw new HttpError(401, 'No autenticado');
     const data = parseInput(input, false);
     data.schoolId = resolveSchoolId(currentUser, input.schoolId);
     await checkDocument(data);
+    await checkClassroom(data, data.schoolId);
 
     // Retry on the (very unlikely) badge code collision.
     for (let attempt = 0; ; attempt++) {
@@ -232,12 +300,14 @@ export async function create(input: StudentInput, currentUser?: UserInstance): P
     }
 }
 
-// Updates only the fields present in the body. The school can't be changed here.
+// Updates only the fields present in the body. The school can't be changed here; sending another classroomId moves
+// the student to that classroom.
 export async function update(id: string, input: StudentInput, currentUser?: UserInstance): Promise<void> {
     if (!currentUser) throw new HttpError(401, 'No autenticado');
     const student = await findManageable(id, currentUser);
     const changes = parseInput({ ...input, schoolId: undefined }, true);
     await checkDocument(changes, student);
+    await checkClassroom(changes, student.schoolId, student);
     if (!Object.keys(changes).length) return;
 
     try {

@@ -10,9 +10,11 @@ Base: `/api/schedules`. Todas las rutas requieren `Authorization: Bearer <token>
 
 ### Qué es un horario
 
-Un horario define la **hora de entrada (`startTime`) y de salida (`endTime`)** de un **nivel** (`PRESCHOOL`, `PRIMARY`, `SECONDARY`) de un colegio, en ciertos **días de la semana**.
+Un horario define la **hora de entrada (`startTime`) y de salida (`endTime`)** de un **nivel** (`PRESCHOOL`, `PRIMARY`, `SECONDARY`) de un colegio, en ciertos **días de la semana**. Con `level: "ALL"` (o `"TODOS"`) el horario es para **todos los niveles**.
 
-Cada horario activo se enlaza automáticamente a todas las aulas de su colegio con el mismo nivel (tabla `ClassroomSchedule`). Los enlaces se actualizan solos al crear, editar, activar, desactivar o eliminar un horario.
+Un aula puede tener varios horarios y un horario puede estar relacionado con varias aulas (tabla `ClassroomSchedule`). La relación se elige desde el aula: `scheduleIds` en `POST /api/classrooms` y `PUT /api/classrooms/:id`. Solo se pueden relacionar horarios del **mismo colegio** y del **mismo nivel** que el aula, o de nivel **`ALL`**. Un horario nuevo para el aula debe estar **activo**; uno ya relacionado se puede mantener aunque esté inactivo. Un horario nuevo se crea sin aulas.
+
+Las relaciones **se mantienen** al desactivar, eliminar o vencer un horario. Solo se quitan solas cuando cambia el nivel del horario o del aula y deja de coincidir (las de un horario `ALL` nunca).
 
 ### Días de la semana (`days`)
 
@@ -24,14 +26,20 @@ Cada horario activo se enlaza automáticamente a todas las aulas de su colegio c
 
 | Tipo | Cómo se crea | Comportamiento |
 |---|---|---|
-| `PERMANENT` | Sin `startDate` (**por defecto**) | Aplica siempre, en sus `days`. |
-| `TEMPORARY` | Con `startDate` (y opcionalmente `endDate`) | Aplica solo entre `startDate` y `endDate` (inclusive), en sus `days`. Si no se envía `endDate`, dura un solo día (`endDate = startDate`). |
+| `PERMANENT` | `type: "PERMANENT"`, o sin `type` ni `startDate` (**por defecto**) | Aplica siempre, en sus `days`. No lleva fechas. |
+| `TEMPORARY` | `type: "TEMPORARY"` + `startDate` (y opcionalmente `endDate`), o solo `startDate` | Aplica solo entre `startDate` y `endDate` (inclusive), en sus `days`. Si no se envía `endDate`, dura un solo día (`endDate = startDate`). |
+
+El campo `type` puede enviarse al crear y al actualizar:
+
+- **`PERMANENT`:** el horario queda sin fechas. Si se envía junto con `startDate` o `endDate`, responde `400`. Al actualizar, borra las fechas que tuviera.
+- **`TEMPORARY`:** requiere `startDate`. Al crear, `startDate` debe venir en el body. Al actualizar, puede venir en el body o estar ya guardada en el horario. Sin `startDate`, responde `400`.
+- **Sin `type`:** lo deciden las fechas. Con `startDate` el horario es `TEMPORARY`; sin ella, `PERMANENT`.
 
 Reglas de un horario temporal:
 
 - `endDate` no puede ser una fecha pasada ni anterior a `startDate`.
 - Al menos uno de los `days` debe caer dentro de las fechas. Por ejemplo, un horario solo para el sábado `2026-12-05` necesita `days: ["SATURDAY"]`, porque con el valor por defecto (lunes a viernes) responde 400.
-- **Vencimiento:** cuando pasa su `endDate` (hora de Lima), el horario pasa a `INACTIVE` automáticamente y se quitan sus enlaces con las aulas.
+- **Vencimiento:** cuando pasa su `endDate` (hora de Lima), el horario pasa a `INACTIVE` automáticamente (sus relaciones con las aulas se mantienen).
 
 ### Estados (`status`)
 
@@ -66,7 +74,8 @@ Reglas de un horario temporal:
 
 | Método | Ruta | Roles | Descripción |
 |---|---|---|---|
-| `GET` | `/api/schedules` | SUPERADMIN, APP_ADMIN, DOOR_STAFF | Listar horarios de un colegio (con filtros) |
+| `GET` | `/api/schedules` | SUPERADMIN, APP_ADMIN, DOOR_STAFF | Listar horarios de un colegio (con filtros y total de aulas) |
+| `GET` | `/api/schedules/:id` | SUPERADMIN, APP_ADMIN, DOOR_STAFF | Obtener un horario con sus aulas |
 | `POST` | `/api/schedules` | SUPERADMIN, APP_ADMIN | Crear un horario |
 | `POST` | `/api/schedules/bulk` | SUPERADMIN, APP_ADMIN | Crear varios horarios (todos o ninguno) |
 | `PUT` | `/api/schedules/:id` | SUPERADMIN, APP_ADMIN | Actualizar un horario (parcial) |
@@ -98,7 +107,7 @@ Formato de las respuestas:
 | Campo | Tipo | Descripción |
 |---|---|---|
 | `id` | uuid | Id del horario |
-| `level` | `PRESCHOOL` \| `PRIMARY` \| `SECONDARY` | Nivel |
+| `level` | `PRESCHOOL` \| `PRIMARY` \| `SECONDARY` \| `ALL` | Nivel (`ALL` = todos los niveles) |
 | `school` | uuid | Id del colegio |
 | `startTime` / `endTime` | `HH:MM` | Entrada / salida |
 | `days` | string[] | Días en que aplica, ordenados de lunes a domingo |
@@ -138,27 +147,32 @@ GET /api/schedules?level=PRIMARY&startTime=07:00&endTime=14:00&day=MONDAY
 
 | Código | Cuándo |
 |---|---|
-| `200` | `data`: `ScheduleItem[]` |
+| `200` | `data`: `ScheduleItem[]`, cada uno con `classroomCount` (total de aulas relacionadas) |
 | `400` | `schoolId` faltante o inválido (SUPERADMIN), o filtro inválido (`level`, hora, `day`, `type`, `status`) |
 | `401` | Sin token o token inválido |
 | `403` | Rol sin permiso o cuenta sin colegio asignado |
 
 ---
 
+### 3.1.1 `GET /api/schedules/:id`: obtener
+
+Devuelve un horario (en cualquier estado) como `ScheduleItem`, más `classroomCount` y `classrooms`: las aulas relacionadas, ordenadas por nombre (`id`, `name`, `level`, `grade`, `section`, `status`, `statusLabel`). Un horario de otro colegio responde `404` (salvo para SUPERADMIN).
+
 ### 3.2 `POST /api/schedules`: crear
 
-Crea un horario y lo enlaza a las aulas del colegio con el mismo nivel, en la misma transacción.
+Crea un horario, sin aulas. Las aulas se relacionan con el horario desde el aula (`scheduleIds`).
 
 **Body:**
 
 | Campo | Obligatorio | Descripción |
 |---|---|---|
 | `schoolId` | Solo SUPERADMIN | APP_ADMIN siempre crea en su colegio |
-| `level` | Sí | `PRESCHOOL`, `PRIMARY` o `SECONDARY` |
+| `level` | Sí | `PRESCHOOL`, `PRIMARY`, `SECONDARY` o `ALL` (todos los niveles; también `TODOS`) |
 | `startTime` | Sí | `HH:MM` |
 | `endTime` | Sí | `HH:MM`, posterior a `startTime` |
 | `days` | No | Por defecto, lunes a viernes |
-| `startDate` | No | Si se envía, el horario es temporal |
+| `type` | No | `PERMANENT` o `TEMPORARY`. Sin enviar, lo deciden las fechas. |
+| `startDate` | Con `type: TEMPORARY` | Si se envía, el horario es temporal |
 | `endDate` | No | Por defecto, igual a `startDate` |
 
 **Ejemplo (horario permanente):**
@@ -178,6 +192,7 @@ Crea un horario y lo enlaza a las aulas del colegio con el mismo nivel, en la mi
   "level": "SECONDARY",
   "startTime": "08:00",
   "endTime": "12:00",
+  "type": "TEMPORARY",
   "days": ["SATURDAY"],
   "startDate": "2026-12-12"
 }
@@ -188,7 +203,7 @@ Crea un horario y lo enlaza a las aulas del colegio con el mismo nivel, en la mi
 | Código | Cuándo |
 |---|---|
 | `201` | `data`: el `ScheduleItem` creado |
-| `400` | Faltan campos o son inválidos (`level`, horas, `startTime >= endTime`, `days`, fechas, ningún día cae en las fechas, `endDate` pasada), o falta `schoolId` (SUPERADMIN) |
+| `400` | Faltan campos o son inválidos (`level`, horas, `startTime >= endTime`, `days`, `type`, fechas, ningún día cae en las fechas, `endDate` pasada), `TEMPORARY` sin `startDate`, `PERMANENT` con fechas, o falta `schoolId` (SUPERADMIN) |
 | `401` / `403` | Sin autenticación o rol sin permiso |
 
 ---
@@ -215,15 +230,16 @@ Mismo body que el endpoint de crear, pero como **arreglo**. Se crean **todos o n
 
 ### 3.4 `PUT /api/schedules/:id`: actualizar
 
-Actualización **parcial**: solo cambian los campos enviados. El resultado se valida completo, con las mismas reglas que al crear, y se actualizan los enlaces con las aulas.
+Actualización **parcial**: solo cambian los campos enviados. El resultado se valida completo, con las mismas reglas que al crear.
 
 **Body** (todos opcionales):
 
 | Campo | Descripción |
 |---|---|
-| `level` | Nuevo nivel. Las aulas enlazadas pasan a ser las del nuevo nivel. |
+| `level` | Nuevo nivel. Se quitan las aulas relacionadas que no son del nuevo nivel (con `ALL` se mantienen todas). |
 | `startTime` / `endTime` | Nuevas horas |
 | `days` | Nuevos días (reemplaza la lista completa) |
+| `type` | `PERMANENT` borra las fechas. `TEMPORARY` requiere `startDate` (enviada o ya guardada). |
 | `startDate` / `endDate` | Fechas del horario temporal. **`startDate: null`** lo vuelve permanente. |
 
 No se pueden cambiar:
@@ -240,10 +256,26 @@ No se pueden cambiar:
 }
 ```
 
+**Ejemplo:** convertir un horario permanente en temporal, del 15 al 19 de diciembre.
+
+```json
+{
+  "type": "TEMPORARY",
+  "startDate": "2026-12-15",
+  "endDate": "2026-12-19"
+}
+```
+
+**Ejemplo:** volver permanente un horario temporal.
+
+```json
+{ "type": "PERMANENT" }
+```
+
 | Código | Cuándo |
 |---|---|
 | `200` | `data`: el `ScheduleItem` actualizado |
-| `400` | Datos inválidos |
+| `400` | Datos inválidos (incluye `TEMPORARY` sin `startDate` y `PERMANENT` con fechas) |
 | `401` / `403` | Sin autenticación o rol sin permiso |
 | `404` | No existe o es de otro colegio |
 | `409` | El horario está `IN_PROGRESS` |
@@ -256,7 +288,7 @@ No se pueden cambiar:
 { "status": "INACTIVE" }
 ```
 
-`status` acepta `ACTIVE` o `INACTIVE`. `IN_PROGRESS` no se puede asignar, porque es un estado calculado. Al cambiar el estado se actualizan los enlaces con las aulas. Si el horario ya tiene ese estado, no se modifica y se devuelve tal cual.
+`status` acepta `ACTIVE` o `INACTIVE`. `IN_PROGRESS` no se puede asignar, porque es un estado calculado. Sus relaciones con las aulas se mantienen. Si el horario ya tiene ese estado, no se modifica y se devuelve tal cual.
 
 | Código | Cuándo |
 |---|---|
@@ -270,7 +302,7 @@ No se pueden cambiar:
 
 ### 3.6 `DELETE /api/schedules/:id`: eliminar
 
-Eliminación **lógica**: el horario pasa a `INACTIVE` y se quitan sus enlaces con las aulas. Sigue apareciendo con `?status=INACTIVE` o `?status=ALL`.
+Eliminación **lógica**: el horario pasa a `INACTIVE`; sus relaciones con las aulas se mantienen. Sigue apareciendo con `?status=INACTIVE` o `?status=ALL`.
 
 | Código | Cuándo |
 |---|---|
@@ -287,7 +319,7 @@ Los horarios también se gestionan desde los endpoints de colegios:
 
 - **`POST /api/schools`:** `schedules` (opcional) crea los horarios del nuevo colegio, con las mismas reglas que `POST /api/schedules`.
 - **`PUT /api/schools/:id`:** `schedules` (opcional) es la **lista completa** de horarios activos del colegio:
-  - Un ítem con `id` actualiza ese horario. Si no se envían `days` o las fechas, se mantienen como estaban.
+  - Un ítem con `id` actualiza ese horario. Si no se envían `days`, `type` o las fechas, se mantienen como estaban.
   - Un ítem sin `id` crea un horario nuevo.
   - Los horarios activos que no aparecen en la lista se desactivan.
   - Un horario `IN_PROGRESS` puede enviarse **sin cambios**. Si se modifica o se quita de la lista, responde `409`.

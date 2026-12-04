@@ -2,14 +2,14 @@ import type { Request, Response } from 'express';
 import * as studentService from './student.service.ts';
 
 export async function list(req: Request, res: Response) {
-    const { name, level, schoolId, page, pageSize } = req.query;
-    const { items, pagination } = await studentService.list({ name, level, schoolId, page, pageSize }, req.user);
+    const { name, level, classroomId, schoolId, page, pageSize } = req.query;
+    const { items, pagination } = await studentService.list({ name, level, classroomId, schoolId, page, pageSize }, req.user);
     res.status(200).json({ status: true, data: items, pagination });
 }
 
 export async function exportAll(req: Request, res: Response) {
-    const { name, level, schoolId } = req.query;
-    const rows = await studentService.exportAll({ name, level, schoolId }, req.user);
+    const { name, level, classroomId, schoolId } = req.query;
+    const rows = await studentService.exportAll({ name, level, classroomId, schoolId }, req.user);
     res.status(200).json({ status: true, data: rows });
 }
 

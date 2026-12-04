@@ -53,5 +53,8 @@ export type FacePose = (typeof FacePose)[number];
 export const RoleFlag = ['SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'] as const;
 export type RoleFlag = (typeof RoleFlag)[number];
 
-export const LevelType = ['PRESCHOOL', 'PRIMARY', 'SECONDARY'] as const;
+export const LevelType = ['PRESCHOOL', 'PRIMARY', 'SECONDARY', 'ALL'] as const;
 export type LevelType = (typeof LevelType)[number];
+
+// Schedule.level of a schedule that applies to every level (and can be linked to any classroom).
+export const ALL_LEVELS = 'ALL' as const;

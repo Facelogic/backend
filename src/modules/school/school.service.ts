@@ -244,9 +244,8 @@ export async function create(input: SchoolInput): Promise<string> {
 
     try {
         // parseInput(_, false) already required slug, name, modularCode, taxId, region, province and district.
-        // The school, its default settings row and its schedules are created together. Each schedule is linked to
-        // the classrooms of the school with the same level (none yet on a new school; classrooms created later get
-        // them from classroomService, see scheduleService.syncClassroomLinks).
+        // The school, its default settings row and its schedules are created together (classrooms are linked to
+        // schedules from classroomService).
         const school = await sequelize.transaction(async (transaction) => {
             const created = await School.create(data as SchoolCreationAttributes, { transaction });
             await schoolSettingsService.createDefault(created.id, transaction);

@@ -7,6 +7,16 @@ export async function list(req: Request, res: Response) {
     res.status(200).json({ status: true, data: items });
 }
 
+export async function listSimple(req: Request, res: Response) {
+    const items = await scheduleService.listSimple(req.query.schoolId, req.user);
+    res.status(200).json({ status: true, data: items });
+}
+
+export async function get(req: Request<{ id: string }>, res: Response) {
+    const schedule = await scheduleService.get(req.params.id, req.user);
+    res.status(200).json({ status: true, data: schedule });
+}
+
 export async function create(req: Request, res: Response) {
     const schedule = await scheduleService.create(req.body ?? {}, req.user);
     res.status(201).json({ status: true, data: schedule });

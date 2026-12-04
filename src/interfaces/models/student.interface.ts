@@ -19,8 +19,8 @@ export interface StudentAttributes {
   documentTypeId: string | null;
   document: string | null;
   level: Level;
-  grade: string;
-  section: string | null;
+  birthDate: string | null;
+  address: string | null;
   classroomId: string | null;
   badgeCode: string;
   badgeVersion: number;
@@ -30,7 +30,7 @@ export interface StudentAttributes {
   updatedAt: Date;
 }
 
-export type StudentCreationAttributes = Optional<StudentAttributes, 'id' | 'documentTypeId' | 'document' | 'section' | 'classroomId' | 'badgeVersion' | 'canLeaveAlone' | 'active' | 'createdAt' | 'updatedAt'>;
+export type StudentCreationAttributes = Optional<StudentAttributes, 'id' | 'documentTypeId' | 'document' | 'birthDate' | 'address' | 'classroomId' | 'badgeVersion' | 'canLeaveAlone' | 'active' | 'createdAt' | 'updatedAt'>;
 
 export interface StudentInstance extends Model<StudentAttributes, StudentCreationAttributes>, StudentAttributes {
   school?: NonAttribute<SchoolInstance>;
