@@ -3046,7 +3046,7 @@ const openapi = {
         tags: ['Schedules'],
         summary: 'Listar horarios de un colegio (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
         description:
-          'Horarios ordenados por nivel y hora de inicio (sin paginar). Por defecto solo los activos. ' +
+          'Horarios ordenados por nivel y hora de inicio, paginados. Por defecto solo los activos. ' +
           'Los filtros `startTime` y `endTime` forman un rango: devuelven los horarios que caen completos dentro de la franja ' +
           '(inicio >= startTime y fin <= endTime); se puede enviar solo uno para dejar el otro extremo abierto. ' +
           'SUPERADMIN debe enviar `schoolId`; otro rol recibe los de su colegio (`schoolId` se ignora).',
@@ -3067,10 +3067,11 @@ const openapi = {
             { type: 'string', enum: ['ACTIVE', 'IN_PROGRESS', 'INACTIVE', 'ALL'] },
             'Estado del horario. Sin enviar: los activos (ACTIVE e IN_PROGRESS)',
           ),
+          ...paginationParams,
         ],
         responses: {
-          200: ok('Horarios del colegio, con el total de aulas relacionadas', { type: 'array', items: ref('ScheduleListItem') }),
-          400: errorResponse('schoolId faltante o inválido (SUPERADMIN), o filtro inválido (level, hora, day, type, status)'),
+          200: okPage('Página de horarios del colegio, con el total de aulas relacionadas', ref('ScheduleListItem')),
+          400: errorResponse('schoolId faltante o inválido (SUPERADMIN), o filtro o paginación inválidos (level, hora, day, type, status, page, pageSize)'),
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
         },

@@ -17,10 +17,11 @@ import {
     type ScheduleUpdateInput,
     type SchoolScheduleInput,
 } from "../../interfaces/schedule.interface.ts";
-import { literal, Op, type Transaction, type WhereOptions } from "sequelize";
+import { literal, Op, type FindOptions, type Transaction, type WhereOptions } from "sequelize";
 import { isUuid } from "../../utils/text.util.ts";
 import { limaDayStart, limaIsoDate, limaTime } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
+import { parsePagination, toPaginated, type Paginated } from "../../utils/pagination.util.ts";
 
 type ScheduleChanges = Partial<Omit<ScheduleAttributes, 'id' | 'createdAt' | 'updatedAt'>>;
 // The fields checked together once the changes are merged over the defaults (create) or the current row (update).
@@ -314,13 +315,14 @@ export async function listSimple(schoolIdParam: unknown, currentUser?: UserInsta
     return schedules.map((schedule) => ({ id: schedule.id, name: scheduleName(schedule) }));
 }
 
-// Schedules of one school, by level and start time (not paginated: a school has only a few).
+// Schedules of one school, by level and start time, paginated (?page=&pageSize=).
 // A SUPERADMIN must send schoolId; any other role gets its own school (schoolId is ignored).
 // Optional filters: level; startTime (schedules starting at or after that hour); endTime (ending at or before it);
 // day (one or several, comma-separated: schedules that apply on any of them); type PERMANENT | TEMPORARY;
 // status ACTIVE | IN_PROGRESS | INACTIVE | ALL. Without status: the active ones (ACTIVE and IN_PROGRESS).
-export async function list(filters: ScheduleListFilters = {}, currentUser?: UserInstance): Promise<ScheduleListItem[]> {
+export async function list(filters: ScheduleListFilters = {}, currentUser?: UserInstance): Promise<Paginated<ScheduleListItem>> {
     const schoolId = resolveSchoolId(currentUser, filters.schoolId);
+    const { page, pageSize, limit, offset } = parsePagination(filters);
     const where: WhereOptions<ScheduleAttributes> = { schoolId };
 
     if (!isBlank(filters.level)) where.level = parseLevel(filters.level);
@@ -340,19 +342,26 @@ export async function list(filters: ScheduleListFilters = {}, currentUser?: User
     else if (status !== 'ALL') where.status = 1;
 
     await expireTemporary(schoolId);
-    const [schedules, context] = await Promise.all([
-        Schedule.findAll({
-            where,
-            attributes: { include: [[CLASSROOM_COUNT, 'classroomCount']] },
-            order: [['level', 'ASC'], ['startTime', 'ASC'], ['id', 'ASC']],
-        }),
-        statusContext(schoolId),
-    ]);
-    const items = schedules.map((schedule) => ({
+    const query: FindOptions<ScheduleAttributes> = {
+        where,
+        attributes: { include: [[CLASSROOM_COUNT, 'classroomCount']] },
+        order: [['level', 'ASC'], ['startTime', 'ASC'], ['id', 'ASC']],
+    };
+    const context = await statusContext(schoolId);
+    const toListItem = (schedule: ScheduleInstance): ScheduleListItem => ({
         ...toItem(schedule, context),
         classroomCount: Number(schedule.get('classroomCount') ?? 0),
-    }));
-    return status === 'ACTIVE' || status === 'IN_PROGRESS' ? items.filter((item) => item.status === status) : items;
+    });
+
+    // ACTIVE vs IN_PROGRESS depends on the current time, not on a column: filter in memory, then cut the page
+    // (a school has only a few schedules).
+    if (status === 'ACTIVE' || status === 'IN_PROGRESS') {
+        const items = (await Schedule.findAll(query)).map(toListItem).filter((item) => item.status === status);
+        return toPaginated(items.slice(offset, offset + limit), items.length, page, pageSize);
+    }
+
+    const { rows, count } = await Schedule.findAndCountAll({ ...query, limit, offset });
+    return toPaginated(rows.map(toListItem), count, page, pageSize);
 }
 
 // Classroom links are chosen explicitly (classroom create / update, see classroomService) and survive the schedule

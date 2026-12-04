@@ -74,7 +74,7 @@ Reglas de un horario temporal:
 
 | Método | Ruta | Roles | Descripción |
 |---|---|---|---|
-| `GET` | `/api/schedules` | SUPERADMIN, APP_ADMIN, DOOR_STAFF | Listar horarios de un colegio (con filtros y total de aulas) |
+| `GET` | `/api/schedules` | SUPERADMIN, APP_ADMIN, DOOR_STAFF | Listar horarios de un colegio (paginado, con filtros y total de aulas) |
 | `GET` | `/api/schedules/:id` | SUPERADMIN, APP_ADMIN, DOOR_STAFF | Obtener un horario con sus aulas |
 | `POST` | `/api/schedules` | SUPERADMIN, APP_ADMIN | Crear un horario |
 | `POST` | `/api/schedules/bulk` | SUPERADMIN, APP_ADMIN | Crear varios horarios (todos o ninguno) |
@@ -84,7 +84,7 @@ Reglas de un horario temporal:
 
 Formato de las respuestas:
 
-- **Éxito:** `{ "status": true, "data": ... }`
+- **Éxito:** `{ "status": true, "data": ... }`. El listado paginado agrega `pagination`.
 - **Error:** `{ "error": "mensaje" }`, con el código HTTP correspondiente.
 
 ### Objeto `ScheduleItem` (respuesta)
@@ -121,7 +121,7 @@ Formato de las respuestas:
 
 ### 3.1 `GET /api/schedules`: listar
 
-Devuelve los horarios de un colegio, sin paginar, ordenados por nivel y hora de entrada. Antes de responder, desactiva los horarios temporales vencidos de ese colegio.
+Devuelve los horarios de un colegio, **paginados** y ordenados por nivel y hora de entrada. Antes de responder, desactiva los horarios temporales vencidos de ese colegio.
 
 **Query params** (todos opcionales, salvo `schoolId` para el SUPERADMIN):
 
@@ -134,21 +134,33 @@ Devuelve los horarios de un colegio, sin paginar, ordenados por nivel y hora de 
 | `day` | `MONDAY` o `MONDAY,FRIDAY` | Horarios que aplican en **alguno** de esos días (nombres o `1`–`7`) |
 | `type` | `TEMPORARY` | `PERMANENT` o `TEMPORARY` |
 | `status` | `IN_PROGRESS` | `ACTIVE`, `IN_PROGRESS`, `INACTIVE` o `ALL`. **Sin enviar:** los activos (`ACTIVE` + `IN_PROGRESS`) |
+| `page` | `1` | Página, desde 1. Por defecto `1`. |
+| `pageSize` | `10` | Tamaño de página. Por defecto `10`, máximo `100`. |
 
 `startTime` y `endTime` forman un rango: con los dos se obtienen los horarios que caben completos dentro de la franja. Con solo uno, el otro extremo queda abierto.
 
 **Ejemplo:**
 
 ```
-GET /api/schedules?level=PRIMARY&startTime=07:00&endTime=14:00&day=MONDAY
+GET /api/schedules?level=PRIMARY&startTime=07:00&endTime=14:00&day=MONDAY&page=1&pageSize=20
+```
+
+**Respuesta `200`:**
+
+```json
+{
+  "status": true,
+  "data": [ { "id": "…", "level": "PRIMARY", "startTime": "07:45", "classroomCount": 3, "…": "…" } ],
+  "pagination": { "page": 1, "pageSize": 20, "total": 4, "totalPages": 1 }
+}
 ```
 
 **Respuestas:**
 
 | Código | Cuándo |
 |---|---|
-| `200` | `data`: `ScheduleItem[]`, cada uno con `classroomCount` (total de aulas relacionadas) |
-| `400` | `schoolId` faltante o inválido (SUPERADMIN), o filtro inválido (`level`, hora, `day`, `type`, `status`) |
+| `200` | `data`: `ScheduleItem[]`, cada uno con `classroomCount` (total de aulas relacionadas), más `pagination` |
+| `400` | `schoolId` faltante o inválido (SUPERADMIN), o filtro o paginación inválidos (`level`, hora, `day`, `type`, `status`, `page`, `pageSize`) |
 | `401` | Sin token o token inválido |
 | `403` | Rol sin permiso o cuenta sin colegio asignado |
 

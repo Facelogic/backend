@@ -1,5 +1,6 @@
 import type { ClassroomStatus } from "../constants/classroom-status.ts";
 import type { Level, LevelType } from "../db/models/enums.ts";
+import type { PaginationQuery } from "../utils/pagination.util.ts";
 
 // Days of the week in ISO order: index + 1 is the value stored in "Schedule"."days" (1 = Monday ... 7 = Sunday).
 export const WeekDay = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'] as const;
@@ -67,7 +68,7 @@ export interface ScheduleInput {
 }
 
 // Query of GET /api/schedules (raw values; validated in the service).
-export interface ScheduleListFilters {
+export interface ScheduleListFilters extends PaginationQuery {
     schoolId?: unknown;
     level?: unknown;
     startTime?: unknown;

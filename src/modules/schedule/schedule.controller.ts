@@ -2,9 +2,12 @@ import type { Request, Response } from 'express';
 import * as scheduleService from './schedule.service.ts';
 
 export async function list(req: Request, res: Response) {
-    const { schoolId, level, startTime, endTime, day, type, status } = req.query;
-    const items = await scheduleService.list({ schoolId, level, startTime, endTime, day, type, status }, req.user);
-    res.status(200).json({ status: true, data: items });
+    const { schoolId, level, startTime, endTime, day, type, status, page, pageSize } = req.query;
+    const { items, pagination } = await scheduleService.list(
+        { schoolId, level, startTime, endTime, day, type, status, page, pageSize },
+        req.user,
+    );
+    res.status(200).json({ status: true, data: items, pagination });
 }
 
 export async function listSimple(req: Request, res: Response) {
