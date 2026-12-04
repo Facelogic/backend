@@ -30,8 +30,8 @@ const isBlank = (value: unknown) => value === undefined || value === null || Str
 // Text columns (all required): max length = column size.
 const TEXT_FIELDS = { name: 60, grade: 20, section: 10 } as const;
 
-// Students linked to the classroom, as an extra attribute of the query.
-const STUDENT_COUNT = literal('(SELECT COUNT(*)::int FROM "Student" s WHERE s."classroomId" = "Classroom"."id")');
+// Active students of the classroom (the ones that use its capacity), as an extra attribute of the query.
+const STUDENT_COUNT = literal('(SELECT COUNT(*)::int FROM "Student" s WHERE s."classroomId" = "Classroom"."id" AND s."active")');
 
 // Schedules linked to the classroom (any status: links are kept when a schedule is deactivated).
 const SCHEDULE_COUNT = literal('(SELECT COUNT(*)::int FROM "ClassroomSchedule" cs WHERE cs."classroomId" = "Classroom"."id")');
@@ -263,9 +263,9 @@ export async function update(id: string, input: ClassroomInput, currentUser?: Us
     const scheduleIds = parseScheduleIds(input.scheduleIds);
     if (scheduleIds) await checkSchedules(scheduleIds, classroom.schoolId, changes.level ?? classroom.level, classroom.id);
     if (changes.capacity) {
-        const students = await Student.count({ where: { classroomId: classroom.id } });
+        const students = await Student.count({ where: { classroomId: classroom.id, active: true } });
         if (changes.capacity < students) {
-            throw new HttpError(409, `La capacidad no puede ser menor que los ${students} alumno(s) del aula`);
+            throw new HttpError(409, `La capacidad no puede ser menor que los ${students} alumno(s) activo(s) del aula`);
         }
     }
     if (!Object.keys(changes).length && !scheduleIds) return;

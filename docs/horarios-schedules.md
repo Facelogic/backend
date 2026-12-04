@@ -12,7 +12,7 @@ Base: `/api/schedules`. Todas las rutas requieren `Authorization: Bearer <token>
 
 Un horario define la **hora de entrada (`startTime`) y de salida (`endTime`)** de un **nivel** (`PRESCHOOL`, `PRIMARY`, `SECONDARY`) de un colegio, en ciertos **días de la semana**. Con `level: "ALL"` (o `"TODOS"`) el horario es para **todos los niveles**.
 
-Un aula puede tener varios horarios y un horario puede estar relacionado con varias aulas (tabla `ClassroomSchedule`). La relación se elige desde el aula: `scheduleIds` en `POST /api/classrooms` y `PUT /api/classrooms/:id`. Solo se pueden relacionar horarios del **mismo colegio** y del **mismo nivel** que el aula, o de nivel **`ALL`**. Un horario nuevo para el aula debe estar **activo**; uno ya relacionado se puede mantener aunque esté inactivo. Un horario nuevo se crea sin aulas.
+Un aula puede tener varios horarios y un horario puede estar relacionado con varias aulas (tabla `ClassroomSchedule`). La relación se elige desde el aula: `scheduleIds` en `POST /api/classrooms` y `PUT /api/classrooms/:id` (ver [aulas-classrooms.md](aulas-classrooms.md)). Solo se pueden relacionar horarios del **mismo colegio** y del **mismo nivel** que el aula, o de nivel **`ALL`**. Un horario nuevo para el aula debe estar **activo**; uno ya relacionado se puede mantener aunque esté inactivo. Un horario nuevo se crea sin aulas.
 
 Las relaciones **se mantienen** al desactivar, eliminar o vencer un horario. Solo se quitan solas cuando cambia el nivel del horario o del aula y deja de coincidir (las de un horario `ALL` nunca).
 

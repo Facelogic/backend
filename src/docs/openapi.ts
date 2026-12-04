@@ -1123,7 +1123,7 @@ const openapi = {
           section: { type: 'string', example: 'A' },
           staffId: { type: 'string', format: 'uuid', nullable: true, description: 'Tutor (personal del colegio)' },
           tutor: { type: 'string', nullable: true, example: 'Carlos Mendoza Ríos', description: 'Nombre completo del tutor' },
-          students: { type: 'integer', example: 25, description: 'Total de alumnos relacionados al aula' },
+          students: { type: 'integer', example: 25, description: 'Total de alumnos activos del aula' },
           scheduleCount: { type: 'integer', example: 2, description: 'Total de horarios relacionados al aula' },
           capacity: { type: 'integer', nullable: true, example: 30, description: 'Máximo de alumnos permitidos' },
           status: { type: 'integer', enum: [0, 1], description: '0 = inhabilitado, 1 = habilitado' },
@@ -1165,7 +1165,7 @@ const openapi = {
             minimum: 1,
             maximum: 1000,
             nullable: true,
-            description: 'Máximo de alumnos (opcional; null o vacío lo quita). No puede ser menor que los alumnos actuales.',
+            description: 'Máximo de alumnos (opcional; null o vacío lo quita). No puede ser menor que los alumnos activos del aula.',
           },
           scheduleIds: {
             type: 'array',
@@ -2143,13 +2143,13 @@ const openapi = {
           401: unauthorized,
           403: forbidden,
           404: errorResponse('Aula, tutor u horario no encontrado (o de otro colegio)'),
-          409: errorResponse('Nombre repetido en el colegio o capacidad menor que los alumnos actuales'),
+          409: errorResponse('Nombre repetido en el colegio o capacidad menor que los alumnos activos'),
         },
       },
       delete: {
         tags: ['Classrooms'],
         summary: 'Eliminar aula',
-        description: 'Eliminación definitiva. No se permite mientras el aula tenga alumnos.',
+        description: 'Eliminación definitiva. No se permite mientras el aula tenga alumnos (activos o inactivos).',
         security: bearer,
         parameters: [idParam],
         responses: {

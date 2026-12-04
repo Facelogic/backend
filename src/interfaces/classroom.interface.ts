@@ -23,7 +23,7 @@ export interface ClassroomListItem {
     section: string;
     staffId: string | null;
     tutor: string | null; // full name of the tutor (from its user)
-    students: number; // students linked to the classroom
+    students: number; // active students of the classroom
     scheduleCount: number; // schedules linked to the classroom
     capacity: number | null;
     status: ClassroomStatus;
