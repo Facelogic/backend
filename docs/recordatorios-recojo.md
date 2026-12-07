@@ -1,0 +1,135 @@
+# Recordatorios de recojo (pickup reminders)
+
+Cómo el backend avisa a los apoderados cuando un alumno sigue sin ser recogido después de la salida.
+
+> Estado: **implementado** el cálculo, el registro y la programación de los recordatorios. El **envío** es por ahora un `console.log` (§6); falta conectar el canal real (push, SMS o WhatsApp).
+
+Código: `src/modules/pickup-reminder/pickup-reminder.service.ts` (función `sendDueReminders`), programado desde `src/server.ts`.
+
+---
+
+## 1. Resumen
+
+Cuando cierra la ventana de recojo de un horario (`endTime + pickupTime`, ver [horarios-schedules.md](horarios-schedules.md)), se revisa qué alumnos de ese horario **no han sido recogidos en el día**. A sus apoderados se les envía:
+
+1. Un **primer recordatorio** `reminderMinutes` minutos después de cerrar la ventana.
+2. Mientras el alumno siga sin recogerse, **un recordatorio más cada `reminderIntervalMin` minutos**, hasta `reminderRepeats` repeticiones.
+
+Todo esto solo si el colegio tiene `reminderEnabled = true`. En cuanto se registra el recojo del alumno, no se le envían más recordatorios.
+
+---
+
+## 2. Configuración (`SchoolSettings`)
+
+| Campo | Por defecto | Significado |
+|---|---|---|
+| `reminderEnabled` | `true` | Activa o desactiva los recordatorios del colegio. |
+| `pickupTime` | `30` | Minutos tras `endTime` durante los cuales el horario está `IN_PROGRESS` (ventana de recojo). |
+| `reminderMinutes` | `30` | Minutos tras el cierre de la ventana para el primer recordatorio. |
+| `reminderIntervalMin` | `30` | Minutos entre un recordatorio y el siguiente. |
+| `reminderRepeats` | `2` | Repeticiones tras el primero. **Total de recordatorios = 1 + `reminderRepeats`.** |
+
+Se editan con el endpoint de configuración del colegio (`school-settings`). Un colegio sin fila en `SchoolSettings` usa estos valores por defecto.
+
+---
+
+## 3. Línea de tiempo
+
+Ejemplo: horario con `endTime = 13:00` y la configuración por defecto (`pickupTime 30`, `reminderMinutes 30`, `reminderIntervalMin 30`, `reminderRepeats 2`):
+
+| Hora | Qué pasa |
+|---|---|
+| 13:00 | Salida (`endTime`). El horario pasa a `IN_PROGRESS`. |
+| 13:30 | Cierra la ventana de recojo (`endTime + pickupTime`). |
+| 14:00 | **Recordatorio 1/3** a los apoderados de los alumnos no recogidos. |
+| 14:30 | **Recordatorio 2/3**, si el alumno sigue sin recogerse. |
+| 15:00 | **Recordatorio 3/3**, si sigue sin recogerse. Último del día. |
+
+Fórmulas (minutos del día, hora de Lima):
+
+- Primer recordatorio: `endTime + pickupTime + reminderMinutes`
+- Recordatorio *n* (n ≥ 2): `reminderIntervalMin` minutos después de enviado el recordatorio *n − 1*
+- Máximo por alumno y día: `1 + reminderRepeats`
+
+Los recordatorios solo se envían dentro del mismo día (Lima). Si el primero caería después de medianoche, no se envía.
+
+---
+
+## 4. Qué alumnos reciben recordatorio
+
+Un alumno recibe un recordatorio cuando se cumple todo lo siguiente:
+
+- Está **activo** (`Student.active`) y asignado a un **aula habilitada** (`Classroom.status = 1`).
+- Su aula está vinculada (`ClassroomSchedule`) a un **horario activo** (`Schedule.status = 1`) que **aplica hoy**: hoy es uno de sus `days` y, si es temporal, está dentro de `startDate`–`endDate`.
+- **No tiene recojo registrado hoy**: no hay `Pickup` con `occurredAt` de hoy y estado `AUTHORIZED` o `MANUAL`. Un recojo `DENIED` **no** cuenta como recogido.
+- Ya le toca el siguiente recordatorio (§3) y no ha llegado al máximo.
+
+**Varios horarios el mismo día:** si el aula del alumno tiene más de un horario que aplica hoy, se usa el que **termina más tarde**.
+
+**Alumnos que pueden salir solos (`canLeaveAlone`):** también reciben recordatorio si no se registró su salida (un `Pickup` con método `UNACCOMPANIED` cuenta como recogido).
+
+---
+
+## 5. Destinatarios y registro
+
+**Destinatarios:** los apoderados del alumno con una autorización vigente que recibe notificaciones:
+
+- `Authorization.receivesNotifications = true`
+- `Authorization.revokedAt IS NULL`
+- `Authorization.validUntil` nulo o igual/posterior a hoy
+
+Si el alumno no tiene ningún apoderado así, se omite: no hay a quién avisar y `Notification.guardianId` es obligatorio, así que tampoco se registra nada.
+
+**Registro:** cada recordatorio enviado crea una fila en `Notification` por apoderado:
+
+| Columna | Valor |
+|---|---|
+| `type` | `REMINDER` |
+| `attemptNumber` | 1, 2, 3… (número de recordatorio del día) |
+| `studentId`, `guardianId`, `schoolId` | Alumno, apoderado y colegio |
+| `sentAt` | Momento del envío |
+| `delivered` | `true` |
+| `pickupId` | `NULL` (aún no hay recojo) |
+
+Estas filas son la fuente de verdad: en cada ejecución se cuentan los recordatorios `REMINDER` del alumno desde el inicio del día (`MAX(attemptNumber)`) y la hora del último (`MAX(sentAt)`). Por eso un reinicio del servidor no repite recordatorios ya enviados.
+
+---
+
+## 6. Envío (provisional)
+
+Por ahora el envío es un `console.log` en la función `sendReminder`:
+
+```
+[pickup-reminder] (1/3) María Pérez (987654321): Juan Pérez aún no ha sido recogido(a); su salida fue a las 13:00.
+```
+
+Para conectar el canal real basta con reemplazar el cuerpo de `sendReminder(reminder, guardian)`; recibe el alumno, el horario, el número de intento, el total y el apoderado (`id`, `name`, `phone`).
+
+El envío se hace **después del commit** de la transacción, para no avisar de recordatorios que no quedaron registrados. Si el canal real puede fallar, conviene registrar el error en `Notification.delivered = false` / `undeliveredReason`.
+
+---
+
+## 7. Ejecución
+
+- `src/server.ts` llama a `sendDueReminders()` al arrancar y luego **cada minuto**.
+- Todo corre en una transacción con un **advisory lock** de Postgres (`pg_try_advisory_xact_lock`): si hay varias instancias del servidor, solo una procesa los recordatorios en cada vuelta y no se duplican.
+- **Servidor caído o atrasado:** al volver se envía el recordatorio pendiente, y los siguientes respetan `reminderIntervalMin` desde el último enviado, sin mandar varios seguidos.
+
+### Despliegue en Vercel (serverless)
+
+El intervalo de `server.ts` solo corre con un servidor que se mantiene encendido (`npm start` / `npm run dev`). En Vercel serverless **no se ejecuta solo**: hace falta una tarea programada (Vercel Schedules / cron, cada minuto) que llame a `sendDueReminders()`, por ejemplo mediante un endpoint interno protegido.
+
+---
+
+## 8. Casos de ejemplo
+
+| Situación | Resultado |
+|---|---|
+| `reminderEnabled = false` | No se envía ningún recordatorio en ese colegio. |
+| Alumno recogido a las 14:10 (tras el recordatorio 1) | Recibió el 1/3; no recibe más. |
+| Recojo `DENIED` a las 13:20 | Sigue contando como no recogido; recibe los recordatorios. |
+| `reminderRepeats = 0` | Solo se envía el primer recordatorio (1/1). |
+| Horario inactivo, eliminado o temporal vencido | No genera recordatorios. |
+| Aula inhabilitada o alumno inactivo | No genera recordatorios. |
+| Alumno sin apoderados con `receivesNotifications` | Se omite (no se registra ni se envía). |
+| Servidor caído de 13:50 a 15:10 | A las 15:10 se envía el 1/3; el 2/3 a las 15:40 y el 3/3 a las 16:10. |

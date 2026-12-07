@@ -30,7 +30,7 @@ type ScheduleShape = Pick<ScheduleAttributes, 'startTime' | 'endTime' | 'days' |
 // Monday-Friday (ISO weekdays), used when a schedule is created without `days`.
 const DEFAULT_DAYS = [1, 2, 3, 4, 5];
 // "SchoolSettings"."pickupTime" default, for schools without a settings row yet.
-const DEFAULT_PICKUP_TIME = 30;
+export const DEFAULT_PICKUP_TIME = 30;
 const MINUTES_PER_DAY = 24 * 60;
 
 // What the IN_PROGRESS status depends on: the school's pickup window and the current moment.
@@ -46,12 +46,12 @@ export async function statusContext(schoolId: string, transaction?: Transaction)
 }
 
 // Whether the schedule applies on a Lima day ("yyyy-mm-dd"): one of its days and, if temporary, within its dates.
-function appliesOn(schedule: ScheduleAttributes, day: string): boolean {
+export function appliesOn(schedule: ScheduleAttributes, day: string): boolean {
     if (!(schedule.days ?? DEFAULT_DAYS).includes(isoWeekday(day))) return false;
     return !schedule.startDate || !schedule.endDate || (schedule.startDate <= day && day <= schedule.endDate);
 }
 
-const toMinutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+export const toMinutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
 
 // IN_PROGRESS: an active schedule from its endTime until endTime + pickupTime minutes (Lima time), on a day it
 // applies. A window that goes past midnight belongs to the day the schedule ended.
