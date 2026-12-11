@@ -27,6 +27,18 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   next();
 }
 
+// Same for the parents' web: its own cookie (or Bearer token), and only GUARDIAN users. Sets req.user (the
+// guardian's user) and req.authSession.
+export async function authenticateGuardian(req: Request, res: Response, next: NextFunction) {
+  const token = getSessionToken(req, 'guardian');
+  if (!token) throw new HttpError(401, 'Falta el token de sesión');
+
+  const { session, user } = await authService.validateToken(token, 'guardian');
+  req.user = user;
+  req.authSession = session;
+  next();
+}
+
 // Use after authenticate: authorize('SUPERADMIN', 'APP_ADMIN'). Compares the "Role"."code" of the
 // token's user (loaded with the session by validateToken).
 export function authorize(...roles: RoleFlag[]) {

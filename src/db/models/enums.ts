@@ -50,7 +50,7 @@ export type FacePose = (typeof FacePose)[number];
 
 // App-level enums (no DB enum type): role codes ("Role"."code") and "Schedule"."level".
 
-export const RoleFlag = ['SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'] as const;
+export const RoleFlag = ['SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF', 'GUARDIAN'] as const;
 export type RoleFlag = (typeof RoleFlag)[number];
 
 export const LevelType = ['PRESCHOOL', 'PRIMARY', 'SECONDARY', 'ALL'] as const;

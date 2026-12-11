@@ -11,8 +11,14 @@ export default function defineGuardian(sequelize: Sequelize) {
       id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
       schoolId: { type: DataTypes.UUID, allowNull: false },
       name: { type: DataTypes.STRING(120), allowNull: false },
-      nationalId: { type: DataTypes.CHAR(8), allowNull: false },
+      documentTypeId: { type: DataTypes.UUID, allowNull: false },
+      document: { type: DataTypes.STRING(12), allowNull: false },
+      email: DataTypes.STRING(160),
       phone: DataTypes.STRING(16),
+      userId: { type: DataTypes.UUID, unique: true },
+      invitationCodeHash: DataTypes.CHAR(64),
+      invitationExpiresAt: DataTypes.DATE(3),
+      invitationFailedAttempts: { type: DataTypes.SMALLINT, defaultValue: 0, allowNull: false },
       appStatus: { type: DataTypes.ENUM(...AppStatus), defaultValue: 'NOT_INVITED', allowNull: false },
       appInvitedAt: DataTypes.DATE(3),
       receivesPhotos: { type: DataTypes.BOOLEAN, defaultValue: true, allowNull: false },
@@ -25,6 +31,8 @@ export default function defineGuardian(sequelize: Sequelize) {
   return Object.assign(Guardian, {
     associate(models: Models) {
       Guardian.belongsTo(models.School, { foreignKey: 'schoolId', as: 'school' });
+      Guardian.belongsTo(models.DocumentType, { foreignKey: 'documentTypeId', as: 'documentType' });
+      Guardian.belongsTo(models.User, { foreignKey: 'userId', as: 'user' });
       Guardian.hasMany(models.Authorization, { foreignKey: 'guardianId', as: 'authorizations' });
       Guardian.hasOne(models.FaceEnrollment, { foreignKey: 'guardianId', as: 'faceEnrollment' });
       Guardian.hasMany(models.LearnedFaceTemplate, { foreignKey: 'guardianId', as: 'learnedFaceTemplates' });

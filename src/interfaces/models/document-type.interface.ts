@@ -1,4 +1,5 @@
 import type { Model, NonAttribute, Optional } from 'sequelize';
+import type { GuardianInstance } from './guardian.interface.ts';
 import type { StudentInstance } from './student.interface.ts';
 import type { UserInstance } from './user.interface.ts';
 
@@ -16,4 +17,5 @@ export type DocumentTypeCreationAttributes = Optional<DocumentTypeAttributes, 'i
 export interface DocumentTypeInstance extends Model<DocumentTypeAttributes, DocumentTypeCreationAttributes>, DocumentTypeAttributes {
     users?: NonAttribute<UserInstance[]>;
     students?: NonAttribute<StudentInstance[]>;
+    guardians?: NonAttribute<GuardianInstance[]>;
 }

@@ -3,6 +3,7 @@
 
 import { TemplateSkipReason } from '../interfaces/learned-template.interface.ts';
 import { ValidationMethod } from '../db/models/enums.ts';
+import { GuardianKind } from '../interfaces/student-guardian.interface.ts';
 import {
   APP_ADMIN_SETTINGS_FIELDS,
   SUPERADMIN_SETTINGS_FIELDS,
@@ -41,6 +42,7 @@ const query = (name: string, schema: object, description: string) => ({ name, in
 
 // Either the session cookie (browsers, Swagger after login) or a bearer token.
 const bearer = [{ cookieAuth: [] }, { bearerAuth: [] }];
+const guardianBearer = [{ guardianCookieAuth: [] }, { bearerAuth: [] }];
 const unauthorized = errorResponse('No autenticado / token inválido o expirado');
 const forbidden = errorResponse('Rol sin permiso');
 
@@ -324,6 +326,29 @@ const openapi = {
     { name: 'Schools', description: 'Gestión, cambio de estado y exportación a Excel de colegios (solo SUPERADMIN)' },
     { name: 'Stations', description: 'Gestión, cambio de estado, cambio de PIN y exportación a Excel de estaciones (SUPERADMIN; el PIN también lo cambia el APP_ADMIN de su colegio)' },
     { name: 'Students', description: 'Gestión y exportación a Excel de estudiantes (SUPERADMIN: todos los colegios / APP_ADMIN: su colegio)' },
+    {
+      name: 'Student Guardians',
+      description:
+        'Tutores (`TUTOR`, apoderado principal) y adultos autorizados (`AUTHORIZED`) de un estudiante (SUPERADMIN: todos los colegios / APP_ADMIN: su colegio). ' +
+        'La persona (Guardian) es única por colegio y documento y puede estar vinculada a varios alumnos (hermanos); el vínculo con cada alumno ' +
+        '(Authorization) guarda sus permisos: recoger (`canPickUp`), recibir avisos (`receivesNotifications`) y vigencia (`validUntil`). ' +
+        'Quitar a una persona revoca solo su autorización para ese alumno. ' +
+        'Al registrarla se envía a su correo un código de invitación (vigencia 3 días) para crear su cuenta en el portal de padres.',
+    },
+    {
+      name: 'Guardians',
+      description:
+        'La persona (tutor o adulto autorizado) fuera del contexto de un alumno: actualizar sus datos y reenviar su código de invitación ' +
+        '(SUPERADMIN: todos los colegios / APP_ADMIN: su colegio).',
+    },
+    {
+      name: 'Guardian Portal',
+      description:
+        'Portal de padres. Flujo: el colegio registra al tutor con su correo → recibe un código de invitación (3 días) → ' +
+        '`POST /invitation/validate` con documento + código → `POST /account` con documento + código + contraseña → `POST /login`. ' +
+        'Estas cuentas (rol GUARDIAN) solo pueden iniciar sesión aquí, y su sesión (cookie `guardian_session`) no sirve en el panel. ' +
+        'El tutor de un alumno también puede ver, agregar y quitar a los adultos autorizados a recogerlo.',
+    },
     { name: 'Pickups', description: 'Registro y listado de recojos de alumnos (SUPERADMIN: todos los colegios / APP_ADMIN y DOOR_STAFF: su colegio)' },
     {
       name: 'Staff',
@@ -368,7 +393,7 @@ const openapi = {
     },
     { name: 'Face Parameters', description: 'Parámetros de reconocimiento facial, versionados (lectura: SUPERADMIN, APP_ADMIN y DOOR_STAFF; edición: solo SUPERADMIN)' },
     { name: 'Document Types', description: 'Catálogo de tipos de documento' },
-    { name: 'Roles', description: 'Catálogo de roles asignables' },
+    { name: 'Roles', description: 'Catálogo de roles asignables (GUARDIAN, el rol de los tutores, no se asigna desde el panel)' },
     { name: 'Dashboard', description: 'Indicadores de la consola del proveedor y del día en el colegio' },
     { name: 'Menus', description: 'Menú del usuario autenticado según su rol' },
     { name: 'Media', description: 'Archivos de cada colegio: subida directa (multipart) o con URL prefirmada' },
@@ -377,6 +402,12 @@ const openapi = {
     securitySchemes: {
       cookieAuth: { type: 'apiKey', in: 'cookie', name: 'session', description: 'Cookie httpOnly creada por /api/auth/login' },
       bearerAuth: { type: 'http', scheme: 'bearer', description: 'Token opaco de sesión (clientes que no son navegador)' },
+      guardianCookieAuth: {
+        type: 'apiKey',
+        in: 'cookie',
+        name: 'guardian_session',
+        description: 'Cookie httpOnly del portal de padres, creada por /api/guardian-portal/login (solo usuarios GUARDIAN)',
+      },
     },
     schemas: {
       Error: {
@@ -762,6 +793,184 @@ const openapi = {
           classroomId: { type: 'string', format: 'uuid', description: 'Aula del alumno (una sola)' },
           canLeaveAlone: { type: 'boolean', default: false, description: 'Si puede salir solo del colegio' },
           schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN, solo en POST' },
+        },
+      },
+      GuardianType: {
+        type: 'string',
+        enum: [...GuardianKind],
+        example: 'TUTOR',
+        description:
+          'Tipo de persona vinculada al alumno:\n' +
+          '- `TUTOR`: tutor o apoderado principal (`Authorization.isPrimaryGuardian = true`). Por defecto puede recoger al alumno ' +
+          'y recibe los avisos de llegada, salida y recordatorios de recojo.\n' +
+          '- `AUTHORIZED`: adulto autorizado (`isPrimaryGuardian = false`). Por defecto puede recoger al alumno pero no recibe avisos.\n\n' +
+          'En PUT, cambiar el tipo no modifica `canPickUp` ni `receivesNotifications`; envíalos si también deben cambiar.',
+      },
+      StudentGuardianItem: {
+        type: 'object',
+        properties: {
+          guardianId: { type: 'string', format: 'uuid', description: 'Id de la persona (Guardian); se usa en PUT / DELETE' },
+          authorizationId: { type: 'string', format: 'uuid' },
+          type: ref('GuardianType'),
+          name: { type: 'string', example: 'María Torres Díaz' },
+          documentTypeId: { type: 'string', format: 'uuid' },
+          documentType: nullableString({ example: 'DNI', description: 'Nombre del tipo de documento' }),
+          document: { type: 'string', example: '45678912' },
+          email: nullableString({ format: 'email', example: 'maria.torres@correo.com', description: 'null solo en registros anteriores al correo obligatorio' }),
+          phone: nullableString({ example: '+51987654321' }),
+          relationship: { type: 'string', example: 'Madre' },
+          canPickUp: { type: 'boolean', description: 'Puede recoger al alumno' },
+          receivesNotifications: { type: 'boolean', description: 'Recibe avisos de llegada, salida y recordatorios de recojo' },
+          validUntil: nullableString({ format: 'date', description: 'Vigente hasta (inclusive); null = sin vencimiento' }),
+          expired: { type: 'boolean', description: 'true si validUntil ya pasó: no puede recoger ni recibe avisos' },
+          receivesPhotos: { type: 'boolean' },
+          imageUseAuthorized: { type: 'boolean' },
+          appStatus: {
+            type: 'string',
+            enum: ['NOT_INVITED', 'INVITATION_SENT', 'INSTALLED', 'NOTIFICATIONS_ENABLED'],
+            description: 'INVITATION_SENT al enviar el código de invitación; INSTALLED al crear su cuenta en el portal de padres',
+          },
+          hasAccount: { type: 'boolean', description: 'Ya creó su cuenta en el portal de padres' },
+          invitationExpiresAt: nullableString({ format: 'date-time', description: 'Vencimiento del código pendiente; null si ya tiene cuenta o no se envió' }),
+          hasFaceEnrollment: { type: 'boolean', description: 'Tiene enrolamiento facial' },
+          createdDate: { type: 'string', example: '09/12/2026' },
+        },
+      },
+      StudentGuardianRequest: {
+        type: 'object',
+        description:
+          'En POST son obligatorios type, name, documentTypeId, document, email y relationship; phone es opcional. ' +
+          'document debe tener la longitud de su tipo (DNI 8, ...). ' +
+          'Si el colegio ya tiene una persona con ese documento (p. ej. el tutor de un hermano) se reutiliza (debe ser del mismo tipo) ' +
+          'y se actualizan su nombre, correo, teléfono y permisos de foto con los enviados. ' +
+          'Si la persona aún no tiene cuenta, se envía a su correo un código de invitación (3 días) cuando es nueva, cambió su correo ' +
+          'o no tiene un código vigente. ' +
+          'Por defecto canPickUp = true y receivesNotifications = true para TUTOR / false para AUTHORIZED. ' +
+          'En PUT solo se cambian los campos enviados. name, documentTypeId, document, email, phone, receivesPhotos e imageUseAuthorized son de la persona ' +
+          '(cambian también para los demás alumnos a los que está vinculada y, si ya tiene cuenta, para su usuario); el resto solo para este alumno. ' +
+          'Un correo nuevo de una persona sin cuenta recibe un código de invitación nuevo.',
+        properties: {
+          type: ref('GuardianType'),
+          name: { type: 'string', maxLength: 120, example: 'María Torres Díaz' },
+          documentTypeId: { type: 'string', format: 'uuid', description: 'Tipo de documento (GET /api/document-types)' },
+          document: { type: 'string', maxLength: 12, example: '45678912', description: 'Número de documento; longitud según su tipo' },
+          email: { type: 'string', format: 'email', maxLength: 160, example: 'maria.torres@correo.com', description: 'Obligatorio en POST; no se puede borrar' },
+          phone: nullableString({ example: '+51987654321', description: 'Opcional' }),
+          relationship: { type: 'string', maxLength: 40, example: 'Madre' },
+          canPickUp: { type: 'boolean', default: true },
+          receivesNotifications: { type: 'boolean', description: 'Por defecto true para TUTOR, false para AUTHORIZED' },
+          validUntil: nullableString({ format: 'date', example: '2026-12-31', description: 'YYYY-MM-DD, no pasada; null o vacío = sin vencimiento' }),
+          receivesPhotos: { type: 'boolean', default: true },
+          imageUseAuthorized: { type: 'boolean', default: false },
+        },
+      },
+      GuardianSaveResult: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid', description: 'Id de la persona (guardianId)' },
+          invitationSent: {
+            type: 'boolean',
+            nullable: true,
+            description: 'true = se envió un código de invitación; false = no se pudo enviar (reenviar con POST /api/guardians/{id}/invitation); null = no hacía falta',
+          },
+        },
+      },
+      GuardianUpdateRequest: {
+        type: 'object',
+        description: 'Solo se cambian los campos enviados. Cambian para todos los alumnos de la persona y, si ya tiene cuenta, también para su usuario (el correo es su login).',
+        properties: {
+          name: { type: 'string', maxLength: 120, example: 'María Torres Díaz' },
+          documentTypeId: { type: 'string', format: 'uuid' },
+          document: { type: 'string', maxLength: 12, example: '45678912' },
+          email: { type: 'string', format: 'email', maxLength: 160, example: 'maria.torres@correo.com' },
+          phone: nullableString({ example: '+51987654321' }),
+          receivesPhotos: { type: 'boolean' },
+          imageUseAuthorized: { type: 'boolean' },
+        },
+      },
+      GuardianProfileRequest: {
+        type: 'object',
+        description: 'Solo se cambian los campos enviados; el documento solo lo cambia el colegio. El correo también es el login.',
+        properties: {
+          name: { type: 'string', maxLength: 120, example: 'María Torres Díaz' },
+          email: { type: 'string', format: 'email', maxLength: 160, example: 'maria.torres@correo.com' },
+          phone: nullableString({ example: '+51987654321' }),
+          receivesPhotos: { type: 'boolean' },
+          imageUseAuthorized: { type: 'boolean' },
+        },
+      },
+      GuardianProfile: {
+        type: 'object',
+        properties: {
+          guardianId: { type: 'string', format: 'uuid' },
+          userId: { type: 'string', format: 'uuid' },
+          name: { type: 'string', example: 'María Torres Díaz' },
+          email: nullableString({ format: 'email', example: 'maria.torres@correo.com' }),
+          phone: nullableString({ example: '+51987654321' }),
+          documentTypeId: { type: 'string', format: 'uuid' },
+          documentType: nullableString({ example: 'DNI' }),
+          document: { type: 'string', example: '45678912' },
+          school: { type: 'object', nullable: true, properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' } } },
+          receivesPhotos: { type: 'boolean' },
+          imageUseAuthorized: { type: 'boolean' },
+          appStatus: { type: 'string', enum: ['NOT_INVITED', 'INVITATION_SENT', 'INSTALLED', 'NOTIFICATIONS_ENABLED'] },
+        },
+      },
+      GuardianStudentItem: {
+        type: 'object',
+        properties: {
+          studentId: { type: 'string', format: 'uuid' },
+          firstName: { type: 'string', example: 'Lucía' },
+          lastName: { type: 'string', example: 'Torres Ramos' },
+          type: ref('GuardianType'),
+          relationship: { type: 'string', example: 'Madre' },
+          canManage: { type: 'boolean', description: 'Es su tutor: puede ver, agregar y quitar a quienes lo recogen' },
+        },
+      },
+      AuthorizedPersonRequest: {
+        type: 'object',
+        required: ['name', 'documentTypeId', 'document', 'email', 'relationship'],
+        description:
+          'Siempre se registra como AUTHORIZED, con canPickUp = true y receivesNotifications = false; se ignoran otros campos. ' +
+          'Si la persona es nueva en el colegio, recibe un código de invitación en su correo. ' +
+          'Si el colegio ya la tiene registrada, se vincula tal cual: sus datos no cambian con los enviados.',
+        properties: {
+          name: { type: 'string', maxLength: 120, example: 'Jorge Ramírez Soto' },
+          documentTypeId: { type: 'string', format: 'uuid', description: 'Tipo de documento (GET /api/document-types)' },
+          document: { type: 'string', maxLength: 12, example: '41234567' },
+          email: { type: 'string', format: 'email', maxLength: 160, example: 'jorge.ramirez@correo.com' },
+          phone: nullableString({ example: '+51987654321', description: 'Opcional' }),
+          relationship: { type: 'string', maxLength: 40, example: 'Tío' },
+          validUntil: nullableString({ format: 'date', example: '2026-12-31', description: 'YYYY-MM-DD, no pasada; null o vacío = sin vencimiento' }),
+        },
+      },
+      GuardianInvitationRequest: {
+        type: 'object',
+        required: ['document', 'code'],
+        properties: {
+          document: { type: 'string', example: '45678912', description: 'Número de documento del tutor' },
+          code: { type: 'string', example: 'K7M2-QX9P', description: 'Código del correo (8 caracteres; mayúsculas, espacios y guiones no importan)' },
+        },
+      },
+      GuardianAccountRequest: {
+        type: 'object',
+        required: ['document', 'code', 'password'],
+        properties: {
+          document: { type: 'string', example: '45678912' },
+          code: { type: 'string', example: 'K7M2QX9P' },
+          password: { type: 'string', format: 'password', minLength: 8 },
+          confirmPassword: { type: 'string', format: 'password', description: 'Opcional; si se envía debe coincidir' },
+        },
+      },
+      GuardianInvitationInfo: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', example: 'María Torres Díaz' },
+          email: { type: 'string', format: 'email', example: 'maria.torres@correo.com', description: 'Será el login de la cuenta' },
+          documentType: nullableString({ example: 'DNI' }),
+          document: { type: 'string', example: '45678912' },
+          school: nullableString({ example: 'Colegio San Martín' }),
+          expiresAt: { type: 'string', format: 'date-time' },
         },
       },
       ValidationMethod: {
@@ -1663,6 +1872,7 @@ const openapi = {
       post: {
         tags: ['Auth'],
         summary: 'Iniciar sesión',
+        description: 'Panel del colegio. Los tutores (rol GUARDIAN) no pueden iniciar sesión aquí: usan POST /api/guardian-portal/login.',
         requestBody: { required: true, content: json('LoginRequest') },
         responses: {
           200: {
@@ -1671,7 +1881,7 @@ const openapi = {
           },
           400: errorResponse('Faltan email o password'),
           401: errorResponse('Credenciales inválidas'),
-          403: errorResponse('Cuenta no activa'),
+          403: errorResponse('Cuenta no activa, o cuenta de tutor (solo puede entrar al portal de padres)'),
           423: errorResponse('Cuenta bloqueada temporalmente'),
         },
       },
@@ -1680,6 +1890,7 @@ const openapi = {
       post: {
         tags: ['Auth'],
         summary: 'Crear una cuenta con contraseña (SUPERADMIN / APP_ADMIN)',
+        description: 'No admite el rol GUARDIAN: las cuentas de tutor solo se crean con su código de invitación (POST /api/guardian-portal/account).',
         security: bearer,
         requestBody: { required: true, content: json('RegisterRequest') },
         responses: {
@@ -1751,7 +1962,7 @@ const openapi = {
         tags: ['Users'],
         summary: 'Listar usuarios',
         description:
-          'Excluye a los SUPERADMIN. Un SUPERADMIN ve todos los colegios; otro rol solo ve los usuarios de su colegio ' +
+          'Excluye a los SUPERADMIN y a los tutores (GUARDIAN). Un SUPERADMIN ve todos los colegios; otro rol solo ve los usuarios de su colegio ' +
           '(el filtro `schoolId` se ignora). Solo incluye usuarios con rol y colegio activos.',
         security: bearer,
         parameters: [
@@ -1807,7 +2018,7 @@ const openapi = {
         summary: 'Exportar usuarios (Excel)',
         description:
           'Todos los usuarios que cumplen los filtros, sin paginar, como filas planas listas para una hoja de Excel. ' +
-          'Mismas reglas que el listado: nunca incluye al SUPERADMIN; un SUPERADMIN ve todos los colegios y otro rol solo el suyo ' +
+          'Mismas reglas que el listado: nunca incluye al SUPERADMIN ni a los tutores (GUARDIAN); un SUPERADMIN ve todos los colegios y otro rol solo el suyo ' +
           '(el filtro `schoolId` se ignora); solo usuarios con rol y colegio activos. ' +
           'Columnas: Nombre, Correo electrónico, Tipo de documento, Documento, Teléfono, Cargo, Rol, Colegio, Estado, ' +
           'Último acceso, Fecha de registro.',
@@ -2737,6 +2948,290 @@ const openapi = {
         },
       },
     },
+    '/api/students/{id}/guardians': {
+      get: {
+        tags: ['Student Guardians'],
+        summary: 'Listar tutores y adultos autorizados del estudiante',
+        description: 'Primero los tutores y luego los adultos autorizados, cada grupo por nombre. Incluye los vencidos (expired = true); no los eliminados.',
+        security: bearer,
+        parameters: [idParam],
+        responses: {
+          200: ok('Tutores y adultos autorizados', { type: 'array', items: ref('StudentGuardianItem') }),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Estudiante no encontrado (o de otro colegio)'),
+        },
+      },
+      post: {
+        tags: ['Student Guardians'],
+        summary: 'Agregar tutor o adulto autorizado',
+        description:
+          'Si el colegio ya tiene una persona con ese documento se reutiliza (se actualizan nombre, correo, teléfono y permisos de foto). ' +
+          'Si la persona tenía una autorización revocada para este alumno, se restaura con los datos enviados. ' +
+          'Si aún no tiene cuenta, se le envía por correo un código de invitación al portal de padres (vigencia 3 días); ' +
+          'si el correo falla la persona se registra igual (`invitationSent = false`).',
+        security: bearer,
+        parameters: [idParam],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: ref('StudentGuardianRequest'),
+              examples: {
+                tutor: {
+                  summary: 'Tutor (recoge y recibe avisos)',
+                  value: { type: 'TUTOR', name: 'María Torres Díaz', documentTypeId: '00000000-0000-0000-0000-000000000000', document: '45678912', email: 'maria.torres@correo.com', relationship: 'Madre' },
+                },
+                authorized: {
+                  summary: 'Adulto autorizado temporal (solo recoge)',
+                  value: { type: 'AUTHORIZED', name: 'Jorge Ramírez Soto', documentTypeId: '00000000-0000-0000-0000-000000000000', document: '41234567', email: 'jorge.ramirez@correo.com', phone: '+51987654321', relationship: 'Tío', validUntil: '2026-12-31' },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          201: ok('Persona registrada', ref('GuardianSaveResult')),
+          400: errorResponse('Datos inválidos, tipo de documento inexistente o documento con longitud incorrecta'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Estudiante no encontrado (o de otro colegio)'),
+          409: errorResponse('La persona ya está registrada para el estudiante, el documento existe en el colegio con otro tipo, o el correo ya es de otra cuenta'),
+        },
+      },
+    },
+    '/api/students/{id}/guardians/{guardianId}': {
+      put: {
+        tags: ['Student Guardians'],
+        summary: 'Actualizar tutor o adulto autorizado',
+        description: 'Solo se cambian los campos enviados. Ejemplo: pasar a un adulto autorizado a tutor con `{ "type": "TUTOR", "receivesNotifications": true }`.',
+        security: bearer,
+        parameters: [idParam, { name: 'guardianId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: ref('StudentGuardianRequest'),
+              example: { type: 'TUTOR', receivesNotifications: true, phone: '+51912345678' },
+            },
+          },
+        },
+        responses: {
+          200: ok('Persona actualizada', ref('GuardianSaveResult')),
+          400: errorResponse('Datos inválidos, tipo de documento inexistente o documento con longitud incorrecta'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Estudiante o persona no encontrada'),
+          409: errorResponse('El documento ya está registrado para otra persona del colegio, o el correo ya es de otra cuenta'),
+        },
+      },
+      delete: {
+        tags: ['Student Guardians'],
+        summary: 'Quitar tutor o adulto autorizado',
+        description: 'Revoca su autorización para este estudiante: ya no puede recogerlo ni recibe sus avisos. La persona, su enrolamiento facial y el historial se conservan.',
+        security: bearer,
+        parameters: [idParam, { name: 'guardianId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: okId('Id de la persona (guardianId)'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Estudiante o persona no encontrada'),
+        },
+      },
+    },
+
+    // ---- Guardians (admin)
+    '/api/guardians/{id}': {
+      put: {
+        tags: ['Guardians'],
+        summary: 'Actualizar los datos de un tutor (la persona)',
+        description:
+          'Solo se cambian los campos enviados. Cambian para todos los alumnos de la persona y, si ya tiene cuenta, para su usuario. ' +
+          'Si la persona aún no tiene cuenta y cambia su correo, se le envía un código de invitación nuevo.',
+        security: bearer,
+        parameters: [idParam],
+        requestBody: { required: true, content: { 'application/json': { schema: ref('GuardianUpdateRequest'), example: { email: 'maria.torres@nuevo.com', phone: null } } } },
+        responses: {
+          200: ok('Tutor actualizado', ref('GuardianSaveResult')),
+          400: errorResponse('Datos inválidos, tipo de documento inexistente o documento con longitud incorrecta'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Tutor no encontrado (o de otro colegio)'),
+          409: errorResponse('El documento ya está registrado para otra persona del colegio, o el correo ya es de otra cuenta'),
+        },
+      },
+    },
+    '/api/guardians/{id}/invitation': {
+      post: {
+        tags: ['Guardians'],
+        summary: 'Reenviar el código de invitación',
+        description: 'Envía un código nuevo (vigencia 3 días) al correo del tutor; el anterior deja de funcionar. Solo para tutores sin cuenta.',
+        security: bearer,
+        parameters: [idParam],
+        responses: {
+          200: ok('Código enviado', { type: 'object', properties: { expiresAt: { type: 'string', format: 'date-time' } } }),
+          400: errorResponse('El tutor no tiene correo'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Tutor no encontrado (o de otro colegio)'),
+          409: errorResponse('El tutor ya creó su cuenta'),
+          502: errorResponse('No se pudo enviar el correo'),
+        },
+      },
+    },
+
+    // ---- Guardian Portal (parents' web)
+    '/api/guardian-portal/invitation/validate': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Validar documento y código de invitación (público)',
+        description:
+          'Devuelve a quién corresponde la invitación para mostrarlo antes de pedir la contraseña. ' +
+          'Tras 5 intentos fallidos para un documento, su código se anula y el colegio debe reenviarlo.',
+        requestBody: { required: true, content: json('GuardianInvitationRequest') },
+        responses: {
+          200: ok('Invitación vigente', ref('GuardianInvitationInfo')),
+          400: errorResponse('Faltan datos, o documento / código incorrecto'),
+          410: errorResponse('Código expirado, o la persona ya no está vinculada a ningún alumno'),
+        },
+      },
+    },
+    '/api/guardian-portal/account': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Crear la cuenta del tutor (público)',
+        description:
+          'Valida documento + código y crea el usuario (rol GUARDIAN, activo) con los datos del tutor: nombre, correo, teléfono, documento y colegio, ' +
+          'más la contraseña enviada. El código queda usado. Luego el tutor inicia sesión con POST /api/guardian-portal/login.',
+        requestBody: { required: true, content: json('GuardianAccountRequest') },
+        responses: {
+          201: ok('Cuenta creada', { type: 'object', properties: { email: { type: 'string', format: 'email' } } }),
+          400: errorResponse('Contraseña corta o no coincide, faltan datos, o documento / código incorrecto'),
+          409: errorResponse('Ya existe una cuenta con ese correo o documento'),
+          410: errorResponse('Código expirado o ya utilizado'),
+        },
+      },
+    },
+    '/api/guardian-portal/login': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Iniciar sesión en el portal de padres',
+        description: 'Solo usuarios GUARDIAN. Los usuarios del panel reciben 403 (y los tutores reciben 403 en /api/auth/login).',
+        requestBody: { required: true, content: json('LoginRequest') },
+        responses: {
+          200: {
+            ...ok('Sesión creada; el token va en la cookie httpOnly `guardian_session`', ref('LoginResponse')),
+            headers: { 'Set-Cookie': { schema: { type: 'string', example: 'guardian_session=abc123; Path=/; HttpOnly; Secure; SameSite=None' } } },
+          },
+          400: errorResponse('Faltan email o password'),
+          401: errorResponse('Credenciales inválidas'),
+          403: errorResponse('Cuenta no activa o que no es de tutor'),
+          423: errorResponse('Cuenta bloqueada temporalmente'),
+        },
+      },
+    },
+    '/api/guardian-portal/logout': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Cerrar la sesión del portal de padres',
+        security: guardianBearer,
+        responses: { 200: ok('Sesión cerrada; la cookie `guardian_session` se elimina', { type: 'string' }) },
+      },
+    },
+    '/api/guardian-portal/me': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Perfil del tutor autenticado',
+        security: guardianBearer,
+        responses: {
+          200: ok('Perfil', ref('GuardianProfile')),
+          401: unauthorized,
+          404: errorResponse('La cuenta no está vinculada a un tutor'),
+        },
+      },
+      put: {
+        tags: ['Guardian Portal'],
+        summary: 'Actualizar el perfil del tutor autenticado',
+        description: 'Cambia nombre, correo (también su login), teléfono y preferencias de fotos. Se ignoran otros campos.',
+        security: guardianBearer,
+        requestBody: { required: true, content: { 'application/json': { schema: ref('GuardianProfileRequest'), example: { phone: '+51912345678', receivesPhotos: false } } } },
+        responses: {
+          200: ok('Perfil actualizado', ref('GuardianProfile')),
+          400: errorResponse('Datos inválidos'),
+          401: unauthorized,
+          404: errorResponse('La cuenta no está vinculada a un tutor'),
+          409: errorResponse('El correo ya está registrado en otra cuenta'),
+        },
+      },
+    },
+    '/api/guardian-portal/students': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Mis alumnos',
+        description: 'Alumnos activos a los que el tutor autenticado está vinculado (vínculos no revocados ni vencidos).',
+        security: guardianBearer,
+        responses: {
+          200: ok('Alumnos', { type: 'array', items: ref('GuardianStudentItem') }),
+          401: unauthorized,
+          404: errorResponse('La cuenta no está vinculada a un tutor'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/guardians': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Tutores y adultos autorizados de mi alumno',
+        description: 'Solo si el usuario es tutor (TUTOR) del alumno. Misma respuesta que GET /api/students/{id}/guardians.',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: ok('Tutores y adultos autorizados', { type: 'array', items: ref('StudentGuardianItem') }),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o el usuario no es su tutor'),
+        },
+      },
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Agregar una persona que puede recoger a mi alumno',
+        description: 'Solo si el usuario es tutor (TUTOR) del alumno. La persona queda como adulto autorizado (AUTHORIZED).',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: ref('AuthorizedPersonRequest'),
+              example: { name: 'Jorge Ramírez Soto', documentTypeId: '00000000-0000-0000-0000-000000000000', document: '41234567', email: 'jorge.ramirez@correo.com', relationship: 'Tío' },
+            },
+          },
+        },
+        responses: {
+          201: ok('Persona agregada', ref('GuardianSaveResult')),
+          400: errorResponse('Datos inválidos, tipo de documento inexistente o documento con longitud incorrecta'),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o el usuario no es su tutor'),
+          409: errorResponse('La persona ya está registrada para el alumno, o el documento existe en el colegio con otro tipo'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/guardians/{guardianId}': {
+      delete: {
+        tags: ['Guardian Portal'],
+        summary: 'Quitar a un adulto autorizado de mi alumno',
+        description: 'Solo si el usuario es tutor (TUTOR) del alumno. Solo se pueden quitar adultos autorizados; a los tutores los quita el colegio.',
+        security: guardianBearer,
+        parameters: [
+          { name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          { name: 'guardianId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+        ],
+        responses: {
+          200: okId('Id de la persona (guardianId)'),
+          401: unauthorized,
+          403: errorResponse('La persona es un tutor'),
+          404: errorResponse('Alumno no encontrado, el usuario no es su tutor, o la persona no está vinculada al alumno'),
+        },
+      },
+    },
 
     '/api/stations': {
       get: {
@@ -3278,7 +3773,7 @@ const openapi = {
     '/api/roles': {
       get: {
         tags: ['Roles'],
-        summary: 'Listar roles asignables (excluye SUPERADMIN)',
+        summary: 'Listar roles asignables (excluye SUPERADMIN y GUARDIAN)',
         security: bearer,
         responses: {
           200: ok('Roles activos ordenados por nombre', { type: 'array', items: ref('RoleItem') }),
@@ -3289,7 +3784,7 @@ const openapi = {
     '/api/roles/staff': {
       get: {
         tags: ['Roles'],
-        summary: 'Listar roles por debajo de APP_ADMIN (excluye SUPERADMIN y APP_ADMIN)',
+        summary: 'Listar roles por debajo de APP_ADMIN (excluye SUPERADMIN, APP_ADMIN y GUARDIAN)',
         security: bearer,
         responses: {
           200: ok('Roles activos ordenados por nombre', { type: 'array', items: ref('RoleItem') }),

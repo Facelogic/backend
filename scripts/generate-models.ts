@@ -59,7 +59,7 @@ const SMALLINT_CONSTANTS: Record<string, { name: string; file: string; def: stri
 
 // App-level enums with no DB enum type behind them (role codes, Schedule.level CHECK); appended to enums.ts.
 const APP_ENUMS: Record<string, string[]> = {
-  RoleFlag: ["'SUPERADMIN'", "'APP_ADMIN'", "'DOOR_STAFF'"],
+  RoleFlag: ["'SUPERADMIN'", "'APP_ADMIN'", "'DOOR_STAFF'", "'GUARDIAN'"],
   LevelType: ["'PRESCHOOL'", "'PRIMARY'", "'SECONDARY'", "'ALL'"],
 };
 
@@ -210,6 +210,11 @@ const enumLines = (name: string, values: string[]) => [
 for (const [name, values] of Object.entries(enums)) enumsFile.push(...enumLines(name, values));
 enumsFile.push('// App-level enums (no DB enum type): role codes ("Role"."code") and "Schedule"."level".', '');
 for (const [name, values] of Object.entries(APP_ENUMS)) enumsFile.push(...enumLines(name, values));
+enumsFile.push(
+  '// Schedule.level of a schedule that applies to every level (and can be linked to any classroom).',
+  "export const ALL_LEVELS = 'ALL' as const;",
+  '',
+);
 fs.writeFileSync(path.join(outDir, 'enums.ts'), enumsFile.join('\n'));
 
 const files = ['enums.ts'];

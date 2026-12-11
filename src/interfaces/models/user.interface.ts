@@ -5,6 +5,7 @@ import type { AlertInstance } from './alert.interface.ts';
 import type { AuditLogInstance } from './audit-log.interface.ts';
 import type { DocumentTypeInstance } from './document-type.interface.ts';
 import type { FaceParametersInstance } from './face-parameters.interface.ts';
+import type { GuardianInstance } from './guardian.interface.ts';
 import type { InvitationInstance } from './invitation.interface.ts';
 import type { MediaInstance } from './media.interface.ts';
 import type { PickupInstance } from './pickup.interface.ts';
@@ -45,6 +46,7 @@ export interface UserInstance extends Model<UserAttributes, UserCreationAttribut
   documentType?: NonAttribute<DocumentTypeInstance>;
   sessions?: NonAttribute<SessionInstance[]>;
   invitations?: NonAttribute<InvitationInstance[]>;
+  guardian?: NonAttribute<GuardianInstance>;
   staff?: NonAttribute<StaffInstance>;
   recordedTimeEntries?: NonAttribute<TimeEntryInstance[]>;
   recordedPickups?: NonAttribute<PickupInstance[]>;

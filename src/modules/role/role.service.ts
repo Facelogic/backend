@@ -11,12 +11,13 @@ async function findActive(excludedCodes: string[]): Promise<RoleItem[]> {
     return roles.map(({ id, name, code }) => ({ id, name, code }));
 }
 
-// Catalog for the role selector. SUPERADMIN is never assignable, so it is hidden.
+// Catalog for the role selector. SUPERADMIN is never assignable and GUARDIAN (tutors) is only given through the
+// parents' web invitation, so both are hidden.
 export function list(): Promise<RoleItem[]> {
-    return findActive(['SUPERADMIN']);
+    return findActive(['SUPERADMIN', 'GUARDIAN']);
 }
 
 // Roles below APP_ADMIN (school staff): everything except SUPERADMIN and APP_ADMIN.
 export function listStaff(): Promise<RoleItem[]> {
-    return findActive(['SUPERADMIN', 'APP_ADMIN']);
+    return findActive(['SUPERADMIN', 'APP_ADMIN', 'GUARDIAN']);
 }

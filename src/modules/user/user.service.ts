@@ -7,6 +7,7 @@ import { parsePhone } from "../../helper/phone.helper.ts";
 import { dateOrEmpty, textOrEmpty, USER_STATUS_LABELS, type ExportRow } from "../../helper/export.helper.ts";
 import { toUserStatusKey } from "../../helper/user.helper.ts";
 import { issueInvitation } from "../../helper/invitation.helper.ts";
+import { GUARDIAN_ROLE_CODE } from "../../helper/guardian.helper.ts";
 import type { UserAttributes, UserCreationAttributes, UserInstance } from "../../interfaces/models/user.interface.ts";
 import type { CreateUserInput, UpdateUserInput, UserItem, UserDetail, UserListFilters, UserStatusInput } from "../../interfaces/user.interface.ts";
 import { formattedDate } from "../../utils/date.util.ts";
@@ -42,6 +43,14 @@ async function checkDocumentLength(document: string, documentTypeId: string): Pr
     if (document.length !== type.size) throw new HttpError(400, `${type.name} debe tener ${type.size} caracteres`);
 }
 
+// Guardian (tutor) accounts belong to the parents' web: this module never lists, edits nor assigns them.
+const HIDDEN_ROLE_CODES = ['SUPERADMIN', GUARDIAN_ROLE_CODE];
+
+async function assertAssignableRole(roleId: string): Promise<void> {
+    const role = await Role.findByPk(roleId, { attributes: ['code'] });
+    if (role?.code === GUARDIAN_ROLE_CODE) throw new HttpError(400, 'El rol de tutor no se puede asignar desde este módulo');
+}
+
 // Validates the body of a new user and returns the data to insert (status INVITED, no password).
 // Required: name (full name), email, documentTypeId, document, roleId and schoolId. Optional: phone and position
 // (requirePosition makes position mandatory). A non-SUPERADMIN can only create users for its own school.
@@ -63,6 +72,7 @@ export async function parseNewUser(
     const roleId = String(input.roleId ?? '').trim();
     if (!UUID_RE.test(roleId)) throw new HttpError(400, 'roleId inválido');
     if (roleId === process.env.SUPERADMIN_ROLE_ID) throw new HttpError(403, 'No se puede asignar el rol de superadministrador');
+    await assertAssignableRole(roleId);
 
     const schoolId = String(input.schoolId ?? '').trim();
     if (!UUID_RE.test(schoolId)) throw new HttpError(400, 'schoolId inválido');
@@ -184,7 +194,7 @@ export async function list(filters: UserListFilters = {}, currentUser?: UserInst
         const { rows, count } = await User.findAndCountAll({
             where: { [Op.and]: conditions },
             include: [
-                { model: Role, as: 'role', attributes: ['code'], required: true, where: { status: 1 } },
+                { model: Role, as: 'role', attributes: ['code'], required: true, where: { status: 1, code: { [Op.notIn]: HIDDEN_ROLE_CODES } } },
                 { model: School, as: 'school', attributes: ['name'], required: true, where: { status: 1 } },
             ],
             order: [['createdAt', 'ASC'], ['id', 'ASC']],
@@ -212,7 +222,7 @@ export async function exportAll(filters: UserListFilters = {}, currentUser?: Use
                 as: 'role',
                 attributes: ['name', 'code'],
                 required: true,
-                where: { status: 1, code: { [Op.ne]: 'SUPERADMIN' } },
+                where: { status: 1, code: { [Op.notIn]: HIDDEN_ROLE_CODES } },
             },
             { model: School, as: 'school', attributes: ['name'], required: true, where: { status: 1 } },
             { model: DocumentType, as: 'documentType', attributes: ['name'] },
@@ -240,8 +250,8 @@ const CHANGEABLE_STATUS_VALUES: number[] = [UserStatus.DISABLED, UserStatus.ACTI
 
 // Loads a user that can be managed through this module (the superadmin can't be edited or deleted here).
 async function findManageable(id: string) {
-    const user = UUID_RE.test(id) ? await User.findByPk(id) : null;
-    if (!user || user.roleId === process.env.SUPERADMIN_ROLE_ID) throw new HttpError(404, 'Usuario no encontrado');
+    const user = UUID_RE.test(id) ? await User.findByPk(id, { include: [{ model: Role, as: 'role', attributes: ['code'] }] }) : null;
+    if (!user || HIDDEN_ROLE_CODES.includes(user.role?.code ?? '')) throw new HttpError(404, 'Usuario no encontrado');
     return user;
 }
 
@@ -257,7 +267,7 @@ export async function get(id: string, currentUser?: UserInstance): Promise<UserD
             ],
         })
         : null;
-    if (!user || user.roleId === process.env.SUPERADMIN_ROLE_ID) throw new HttpError(404, 'Usuario no encontrado');
+    if (!user || HIDDEN_ROLE_CODES.includes(user.role?.code ?? '')) throw new HttpError(404, 'Usuario no encontrado');
     if (currentUser.role?.code !== 'SUPERADMIN' && user.schoolId !== currentUser.schoolId) {
         throw new HttpError(404, 'Usuario no encontrado');
     }
@@ -306,6 +316,7 @@ export async function parseUserChanges(user: UserInstance, input: UpdateUserInpu
         const roleId = String(input.roleId ?? '').trim();
         if (!UUID_RE.test(roleId)) throw new HttpError(400, 'roleId inválido');
         if (roleId === process.env.SUPERADMIN_ROLE_ID) throw new HttpError(403, 'No se puede asignar el rol de superadministrador');
+        await assertAssignableRole(roleId);
         changes.roleId = roleId;
     }
     if (input.schoolId !== undefined) changes.schoolId = optionalText(input.schoolId);

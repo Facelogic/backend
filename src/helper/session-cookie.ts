@@ -12,12 +12,17 @@ const baseOptions: CookieOptions = {
   path: '/',
 };
 
-export function setSessionCookie(res: Response, token: string, expiresAt: Date) {
-  res.cookie(cookie.name, token, { ...baseOptions, expires: expiresAt });
+// Panel (admin) sessions and parents' web (guardian) sessions use different cookies, so both can coexist in one browser.
+export type SessionPortal = 'admin' | 'guardian';
+
+const cookieName = (portal: SessionPortal) => (portal === 'guardian' ? config.guardianPortal.cookieName : cookie.name);
+
+export function setSessionCookie(res: Response, token: string, expiresAt: Date, portal: SessionPortal = 'admin') {
+  res.cookie(cookieName(portal), token, { ...baseOptions, expires: expiresAt });
 }
 
-export function clearSessionCookie(res: Response) {
-  res.clearCookie(cookie.name, baseOptions);
+export function clearSessionCookie(res: Response, portal: SessionPortal = 'admin') {
+  res.clearCookie(cookieName(portal), baseOptions);
 }
 
 // Express 5 has no built-in cookie parsing; only the session cookie is needed.
@@ -35,8 +40,8 @@ function readCookie(req: Request, name: string) {
 }
 
 // Session cookie first (browser); `Authorization: Bearer <token>` still works for non-browser clients.
-export function getSessionToken(req: Request) {
-  const fromCookie = readCookie(req, cookie.name);
+export function getSessionToken(req: Request, portal: SessionPortal = 'admin') {
+  const fromCookie = readCookie(req, cookieName(portal));
   if (fromCookie) return fromCookie;
   const [scheme, token] = (req.get('authorization') || '').split(' ');
   return scheme === 'Bearer' && token ? token : undefined;

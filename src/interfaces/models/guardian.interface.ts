@@ -2,19 +2,27 @@
 import type { Model, NonAttribute, Optional } from 'sequelize';
 import type { AppStatus } from '../../db/models/enums.ts';
 import type { AuthorizationInstance } from './authorization.interface.ts';
+import type { DocumentTypeInstance } from './document-type.interface.ts';
 import type { FaceEnrollmentInstance } from './face-enrollment.interface.ts';
 import type { LearnedFaceTemplateInstance } from './learned-face-template.interface.ts';
 import type { NotificationInstance } from './notification.interface.ts';
 import type { PickupInstance } from './pickup.interface.ts';
 import type { PickupCodeInstance } from './pickup-code.interface.ts';
 import type { SchoolInstance } from './school.interface.ts';
+import type { UserInstance } from './user.interface.ts';
 
 export interface GuardianAttributes {
   id: string;
   schoolId: string;
   name: string;
-  nationalId: string;
+  documentTypeId: string;
+  document: string;
+  email: string | null;
   phone: string | null;
+  userId: string | null;
+  invitationCodeHash: string | null;
+  invitationExpiresAt: Date | null;
+  invitationFailedAttempts: number;
   appStatus: AppStatus;
   appInvitedAt: Date | null;
   receivesPhotos: boolean;
@@ -24,10 +32,12 @@ export interface GuardianAttributes {
   updatedAt: Date;
 }
 
-export type GuardianCreationAttributes = Optional<GuardianAttributes, 'id' | 'phone' | 'appStatus' | 'appInvitedAt' | 'receivesPhotos' | 'consentSignedAt' | 'imageUseAuthorized' | 'createdAt' | 'updatedAt'>;
+export type GuardianCreationAttributes = Optional<GuardianAttributes, 'id' | 'email' | 'phone' | 'userId' | 'invitationCodeHash' | 'invitationExpiresAt' | 'invitationFailedAttempts' | 'appStatus' | 'appInvitedAt' | 'receivesPhotos' | 'consentSignedAt' | 'imageUseAuthorized' | 'createdAt' | 'updatedAt'>;
 
 export interface GuardianInstance extends Model<GuardianAttributes, GuardianCreationAttributes>, GuardianAttributes {
   school?: NonAttribute<SchoolInstance>;
+  documentType?: NonAttribute<DocumentTypeInstance>;
+  user?: NonAttribute<UserInstance>;
   authorizations?: NonAttribute<AuthorizationInstance[]>;
   faceEnrollment?: NonAttribute<FaceEnrollmentInstance>;
   learnedFaceTemplates?: NonAttribute<LearnedFaceTemplateInstance[]>;

@@ -4,6 +4,8 @@ import config from '../../config/index.ts';
 import { RoleFlag } from '../../db/models/enums.ts';
 import { Invitation, Role, School, sequelize, Session, User } from '../../db/models/index.ts';
 import { generateToken, hashToken, isValidEmail, normalizeEmail, SESSION_SCHOOL_ATTRIBUTES, toPublic } from '../../helper/auth.helper.ts';
+import { GUARDIAN_ROLE_CODE } from '../../helper/guardian.helper.ts';
+import type { SessionPortal } from '../../helper/session-cookie.ts';
 import type { AcceptInvitationInput, LoginInput, RegisterInput } from '../../interfaces/auth.interface.ts';
 import { UserStatus } from '../../constants/user-status.ts';
 import HttpError from '../../utils/http-error.ts';
@@ -31,6 +33,8 @@ export async function register(input: RegisterInput) {
   const role = await Role.findByPk(roleId);
 
   if (!role) throw new HttpError(400, 'roleId debe ser un rol válido');
+  // Guardian accounts are only created from their invitation code (POST /api/guardian-portal/account).
+  if (role.code === GUARDIAN_ROLE_CODE) throw new HttpError(400, 'roleId debe ser un rol válido');
 
   if (role?.code === RoleFlag[0]) schoolId = null;
   else if (!schoolId) throw new HttpError(400, 'schoolId es obligatorio para este rol');
@@ -51,7 +55,11 @@ export async function register(input: RegisterInput) {
   }
 }
 
-export async function login(input: LoginInput) {
+// GUARDIAN users (tutors) can only log in to the parents' web and every other user only to the panel.
+const belongsToPortal = (roleCode: string | undefined, portal: SessionPortal) =>
+  (roleCode === GUARDIAN_ROLE_CODE) === (portal === 'guardian');
+
+export async function login(input: LoginInput, portal: SessionPortal = 'admin') {
   const email = normalizeEmail(input.email);
   const { password } = input;
   if (!email || typeof password !== 'string') throw new HttpError(400, 'El correo electrónico y la contraseña son obligatorios');
@@ -78,6 +86,11 @@ export async function login(input: LoginInput) {
     throw new HttpError(401, 'Credenciales inválidas');
   }
   if (user.status !== UserStatus.ACTIVE) throw new HttpError(403, 'La cuenta no está activa');
+  if (!belongsToPortal(user.role?.code, portal)) {
+    throw new HttpError(403, portal === 'guardian'
+      ? 'Esta cuenta no pertenece al portal de padres'
+      : 'Esta cuenta solo puede iniciar sesión en el portal de padres');
+  }
 
   const token = generateToken();
   const expiresAt = new Date(Date.now() + auth.sessionTtlHours * 3_600_000);
@@ -87,8 +100,8 @@ export async function login(input: LoginInput) {
   return { token, expiresAt, user: toPublic(user) };
 }
 
-// Resolves a bearer token to its session + user, or throws 401.
-export async function validateToken(token: string) {
+// Resolves a bearer token to its session + user, or throws 401. A session of the other portal is rejected.
+export async function validateToken(token: string, portal: SessionPortal = 'admin') {
   const session = await Session.findOne({
     where: { tokenHash: hashToken(token) },
     include: [{
@@ -103,6 +116,7 @@ export async function validateToken(token: string) {
     throw new HttpError(401, 'La sesión ha expirado');
   }
   if (session.user.status !== UserStatus.ACTIVE) throw new HttpError(401, 'La cuenta no está activa');
+  if (!belongsToPortal(session.user.role?.code, portal)) throw new HttpError(401, 'Token inválido');
 
   // Throttled so authenticated requests don't each cost a write.
   if (Date.now() - session.lastActivityAt.getTime() > 60_000) {

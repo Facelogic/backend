@@ -47,6 +47,14 @@ export default {
   invitation: {
     ttlHours: Number(env.INVITATION_TTL_HOURS) || 72,
   },
+  // Parents' web: where guardians (tutors) create their account and log in. Their invitation code lasts 3 days.
+  guardianPortal: {
+    url: env.GUARDIAN_PORTAL_URL?.trim() || (isProduction ? '' : 'http://localhost:5174'),
+    invitationTtlHours: Number(env.GUARDIAN_INVITATION_TTL_HOURS) || 72,
+    invitationMaxAttempts: Number(env.GUARDIAN_INVITATION_MAX_ATTEMPTS) || 5,
+    // Own cookie, so a parent session never replaces (or is taken for) a panel session in the same browser.
+    cookieName: env.GUARDIAN_AUTH_COOKIE_NAME || 'guardian_session',
+  },
   redisUrl: env.REDIS_URL || undefined,
   // 'blob' = Vercel Blob; 's3' (default) = S3-compatible (MinIO / R2 / S3).
   storageDriver: env.STORAGE_DRIVER === 'blob' ? 'blob' : 's3',

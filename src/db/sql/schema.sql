@@ -240,8 +240,14 @@ CREATE TABLE "Guardian" (
     "id" UUID NOT NULL,
     "schoolId" UUID NOT NULL,
     "name" VARCHAR(120) NOT NULL,
-    "nationalId" CHAR(8) NOT NULL,
+    "documentTypeId" UUID NOT NULL,
+    "document" VARCHAR(12) NOT NULL,
+    "email" VARCHAR(160),
     "phone" VARCHAR(16),
+    "userId" UUID,
+    "invitationCodeHash" CHAR(64),
+    "invitationExpiresAt" TIMESTAMPTZ(3),
+    "invitationFailedAttempts" SMALLINT NOT NULL DEFAULT 0,
     "appStatus" "AppStatus" NOT NULL DEFAULT 'NOT_INVITED',
     "appInvitedAt" TIMESTAMPTZ(3),
     "receivesPhotos" BOOLEAN NOT NULL DEFAULT true,
@@ -711,7 +717,13 @@ CREATE UNIQUE INDEX "Classroom_id_schoolId_key" ON "Classroom"("id", "schoolId")
 CREATE UNIQUE INDEX "Schedule_id_schoolId_key" ON "Schedule"("id", "schoolId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "Guardian_schoolId_nationalId_key" ON "Guardian"("schoolId", "nationalId");
+CREATE UNIQUE INDEX "Guardian_schoolId_document_key" ON "Guardian"("schoolId", "document");
+
+-- CreateIndex
+CREATE INDEX "Guardian_documentTypeId_idx" ON "Guardian"("documentTypeId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "Guardian_userId_key" ON "Guardian"("userId");
 
 -- CreateIndex
 CREATE INDEX "Authorization_guardianId_idx" ON "Authorization"("guardianId");
@@ -950,6 +962,12 @@ ALTER TABLE "ClassroomSchedule" ADD CONSTRAINT "ClassroomSchedule_schedule_schoo
 
 -- AddForeignKey
 ALTER TABLE "Guardian" ADD CONSTRAINT "Guardian_schoolId_fkey" FOREIGN KEY ("schoolId") REFERENCES "School"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "Guardian" ADD CONSTRAINT "Guardian_documentTypeId_fkey" FOREIGN KEY ("documentTypeId") REFERENCES "DocumentType"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "Guardian" ADD CONSTRAINT "Guardian_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "Authorization" ADD CONSTRAINT "Authorization_studentId_fkey" FOREIGN KEY ("studentId") REFERENCES "Student"("id") ON DELETE CASCADE ON UPDATE CASCADE;
