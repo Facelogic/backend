@@ -46,3 +46,8 @@ export async function create(req: Request, res: Response) {
     const created = await pickupService.create(req.body ?? {}, photo, req.user);
     res.status(201).json({ status: true, data: created });
 }
+
+export async function checkCode(req: Request, res: Response) {
+    const data = await pickupService.checkCode(req.body ?? {}, req.user);
+    res.status(200).json({ status: true, data });
+}

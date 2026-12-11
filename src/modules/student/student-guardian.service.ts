@@ -113,6 +113,7 @@ function toItem(authorization: AuthorizationInstance, today: string): StudentGua
         expired: authorization.validUntil !== null && authorization.validUntil < today,
         receivesPhotos: guardian.receivesPhotos,
         imageUseAuthorized: guardian.imageUseAuthorized,
+        biometricConsentAt: guardian.consentSignedAt ? guardian.consentSignedAt.toISOString() : null,
         appStatus: guardian.appStatus,
         hasAccount: guardian.userId !== null,
         invitationExpiresAt: guardian.userId === null && guardian.invitationExpiresAt ? guardian.invitationExpiresAt.toISOString() : null,

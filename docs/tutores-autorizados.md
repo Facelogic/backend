@@ -31,7 +31,16 @@ Cada alumno puede tener **tutores** y **adultos autorizados**. Ambos se guardan 
   `type`, `relationship`, `canPickUp`, `receivesNotifications` y `validUntil` son solo de este alumno.
 - `validUntil` (opcional, no puede ser una fecha pasada) es la fecha de fin de la autorización. Una vez vencida, la persona ya no puede recoger al alumno (`POST /api/pickups`)
   ni recibe avisos ni recordatorios de recojo.
-- `SchoolSettings.codeIssuer = PRIMARY_GUARDIANS` debería restringir la emisión de códigos de recojo a los tutores. Esto todavía no se aplica en el backend.
+- `SchoolSettings.codeIssuer = PRIMARY_GUARDIANS` restringe a los tutores la emisión de códigos de recojo temporales desde el portal de padres
+  (ver [portal-padres.md](portal-padres.md)); con `ALL_GUARDIANS` también pueden emitirlos los adultos autorizados.
+
+## Autorizaciones de imagen
+
+- `imageUseAuthorized`: "Autorizo que mi foto aparezca en los avisos de salida que reciben los otros tutores" (opcional,
+  por defecto `false`). Si quien recoge es un tutor registrado sin esta autorización, el aviso de salida va sin foto.
+- Consentimiento biométrico ("Autorizo el registro y uso de mi rostro"): `Guardian.consentSignedAt`, expuesto como
+  `biometricConsentAt`. Es necesario para enrolar el rostro; el que se envía al enrolar (`consent` / `consentAt`) se guarda
+  ahí. El tutor puede retirarlo desde el portal de padres, lo que elimina su enrolamiento facial.
 
 ## Datos de la persona (SUPERADMIN / APP_ADMIN de su colegio)
 

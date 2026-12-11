@@ -498,7 +498,8 @@ CREATE TABLE "PickupCode" (
     "studentId" UUID NOT NULL,
     "requestedById" UUID NOT NULL,
     "recipientName" VARCHAR(120) NOT NULL,
-    "recipientNationalId" CHAR(8) NOT NULL,
+    "recipientDocumentTypeId" UUID NOT NULL,
+    "recipientDocument" VARCHAR(12) NOT NULL,
     "fingerprint" CHAR(64) NOT NULL,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "expiresAt" TIMESTAMPTZ(3) NOT NULL,
@@ -1100,6 +1101,9 @@ ALTER TABLE "PickupCode" ADD CONSTRAINT "PickupCode_studentId_fkey" FOREIGN KEY 
 
 -- AddForeignKey
 ALTER TABLE "PickupCode" ADD CONSTRAINT "PickupCode_requestedById_fkey" FOREIGN KEY ("requestedById") REFERENCES "Guardian"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PickupCode" ADD CONSTRAINT "PickupCode_recipientDocumentTypeId_fkey" FOREIGN KEY ("recipientDocumentTypeId") REFERENCES "DocumentType"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "FaceParameters" ADD CONSTRAINT "FaceParameters_createdById_fkey" FOREIGN KEY ("createdById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;

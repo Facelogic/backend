@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import { UniqueConstraintError, type Transaction } from 'sequelize';
 import config from '../config/index.ts';
 import { DocumentType, School, User } from '../db/models/index.ts';
@@ -6,6 +5,7 @@ import type { GuardianAttributes, GuardianInstance } from '../interfaces/models/
 import { sendGuardianInvitationEmail } from '../services/mail/index.ts';
 import type { GuardianUpdateInput } from '../interfaces/student-guardian.interface.ts';
 import HttpError from '../utils/http-error.ts';
+import { generateReadableCode, normalizeReadableCode } from '../utils/code.util.ts';
 import { parseBoolean } from '../utils/parse.util.ts';
 import { isUuid } from '../utils/text.util.ts';
 import { hashToken, isValidEmail, normalizeEmail } from './auth.helper.ts';
@@ -99,18 +99,7 @@ export async function saveGuardianChanges(guardian: GuardianInstance, changes: G
 export const hasPendingInvitation = (guardian: GuardianInstance) =>
     Boolean(guardian.invitationCodeHash && guardian.invitationExpiresAt && guardian.invitationExpiresAt > new Date());
 
-// 8 characters without look-alikes (no 0/O, 1/I/L): 32^8 ≈ 10^12 combinations.
-const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-const CODE_LENGTH = 8;
-
-function generateInvitationCode(): string {
-    let code = '';
-    for (let i = 0; i < CODE_LENGTH; i++) code += CODE_ALPHABET[crypto.randomInt(CODE_ALPHABET.length)];
-    return code;
-}
-
-// What the parent types: case and separators (spaces, hyphens) don't matter.
-export const normalizeInvitationCode = (value: unknown) => String(value ?? '').toUpperCase().replace(/[\s-]/g, '');
+export const normalizeInvitationCode = normalizeReadableCode;
 
 export const hashInvitationCode = (code: string) => hashToken(normalizeInvitationCode(code));
 
@@ -130,7 +119,7 @@ export async function issueGuardianInvitation(guardian: GuardianInstance): Promi
     if (!guardian.email) throw new HttpError(400, 'El tutor no tiene correo electrónico registrado');
 
     const { invitationTtlHours } = config.guardianPortal;
-    const code = generateInvitationCode();
+    const code = generateReadableCode();
     const school = await School.findByPk(guardian.schoolId, { attributes: ['name'] });
 
     await sendGuardianInvitationEmail({

@@ -351,6 +351,12 @@ const openapi = {
     },
     { name: 'Pickups', description: 'Registro y listado de recojos de alumnos (SUPERADMIN: todos los colegios / APP_ADMIN y DOOR_STAFF: su colegio)' },
     {
+      name: 'Alerts',
+      description:
+        'Alertas del colegio (SUPERADMIN: todos los colegios / APP_ADMIN: su colegio). P. ej. GUARDIAN_DISPUTED: un tutor reportó desde el ' +
+        'portal de padres que quien recogió al alumno no estaba autorizado; incluye el recojo y su foto.',
+    },
+    {
       name: 'Staff',
       description:
         'Personal del colegio. Cada personal está relacionado con un usuario (`userId`), del que toma nombre, documento, correo, cargo y colegio. ' +
@@ -823,8 +829,9 @@ const openapi = {
           receivesNotifications: { type: 'boolean', description: 'Recibe avisos de llegada, salida y recordatorios de recojo' },
           validUntil: nullableString({ format: 'date', description: 'Vigente hasta (inclusive); null = sin vencimiento' }),
           expired: { type: 'boolean', description: 'true si validUntil ya pasó: no puede recoger ni recibe avisos' },
-          receivesPhotos: { type: 'boolean' },
-          imageUseAuthorized: { type: 'boolean' },
+          receivesPhotos: { type: 'boolean', description: 'Recibe las fotos en los avisos de salida' },
+          imageUseAuthorized: { type: 'boolean', description: 'Autorizo que mi foto aparezca en los avisos de salida que reciben los otros tutores (opcional). Sin esta autorización, los avisos de salida de un recojo hecho por esta persona no llevan foto' },
+          biometricConsentAt: nullableString({ format: 'date-time', description: 'Fecha en que autorizó el registro y uso de su rostro; null = no autorizado' }),
           appStatus: {
             type: 'string',
             enum: ['NOT_INVITED', 'INVITATION_SENT', 'INSTALLED', 'NOTIFICATIONS_ENABLED'],
@@ -895,8 +902,15 @@ const openapi = {
           name: { type: 'string', maxLength: 120, example: 'María Torres Díaz' },
           email: { type: 'string', format: 'email', maxLength: 160, example: 'maria.torres@correo.com' },
           phone: nullableString({ example: '+51987654321' }),
-          receivesPhotos: { type: 'boolean' },
-          imageUseAuthorized: { type: 'boolean' },
+          receivesPhotos: { type: 'boolean', example: false, description: 'Recibe las fotos en los avisos de salida' },
+          biometricConsent: {
+            type: 'boolean',
+            example: true,
+            description:
+              'Autorizo el registro y uso de mi rostro (dato biométrico) para el recojo de mis hijos. Necesario para que el colegio registre su rostro. ' +
+              'Retirarla (false) elimina su enrolamiento facial y todas sus plantillas; el colegio tendrá que volver a enrolarlo.',
+          },
+          imageUseAuthorized: { type: 'boolean', example: true, description: 'Autorizo que mi foto aparezca en los avisos de salida que reciben los otros tutores (opcional). Sin esta autorización, los avisos de salida de un recojo hecho por esta persona no llevan foto' },
         },
       },
       GuardianProfile: {
@@ -912,8 +926,196 @@ const openapi = {
           document: { type: 'string', example: '45678912' },
           school: { type: 'object', nullable: true, properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' } } },
           receivesPhotos: { type: 'boolean' },
-          imageUseAuthorized: { type: 'boolean' },
+          biometricConsent: { type: 'boolean', description: 'Autorizo el registro y uso de mi rostro (dato biométrico) para el recojo de mis hijos' },
+          biometricConsentAt: nullableString({ format: 'date-time', description: 'Fecha de esa autorización' }),
+          hasFaceEnrollment: { type: 'boolean', description: 'Tiene su rostro registrado' },
+          imageUseAuthorized: { type: 'boolean', description: 'Autoriza que su foto aparezca en los avisos de salida que reciben los otros tutores' },
           appStatus: { type: 'string', enum: ['NOT_INVITED', 'INVITATION_SENT', 'INSTALLED', 'NOTIFICATIONS_ENABLED'] },
+        },
+      },
+      PortalStudent: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          firstName: { type: 'string', example: 'Lucía' },
+          lastName: { type: 'string', example: 'Torres Ramos' },
+          grade: nullableString({ example: '3°' }),
+          section: nullableString({ example: 'A' }),
+        },
+      },
+      StudentStatus: {
+        type: 'object',
+        properties: {
+          student: ref('PortalStudent'),
+          date: { type: 'string', format: 'date', example: '2026-12-11', description: 'Día actual (Lima)' },
+          entryTime: nullableString({ example: '07:45', description: 'Hora de entrada del horario de hoy; null si hoy no tiene clases' }),
+          exitTime: nullableString({ example: '13:30', description: 'Hora de salida del horario de hoy; null si hoy no tiene clases' }),
+          arrivalTime: nullableString({ example: '07:38', description: 'Hora a la que llegó hoy; null si no se registró su llegada' }),
+          status: {
+            type: 'string',
+            enum: ['IN_SCHOOL', 'PENDING_PICKUP', 'PICKED_UP', 'OUT_OF_SCHEDULE'],
+            description:
+              '- `PICKED_UP` (Recogido): ya fue recogido hoy.\n' +
+              '- `PENDING_PICKUP` (Por recoger): ya pasó la hora de salida y aún no lo recogen.\n' +
+              '- `IN_SCHOOL` (En colegio): entre la hora de entrada (o su llegada, si fue antes) y la de salida.\n' +
+              '- `OUT_OF_SCHEDULE` (Fuera de horario): antes de la hora de entrada, o un día sin clases.',
+          },
+          statusLabel: { type: 'string', example: 'En colegio' },
+          pickupPersons: {
+            type: 'array',
+            description: 'Personas que hoy pueden recogerlo (autorización vigente con canPickUp): primero los tutores',
+            items: {
+              type: 'object',
+              properties: {
+                guardianId: { type: 'string', format: 'uuid' },
+                name: { type: 'string', example: 'María Torres Díaz' },
+                relationship: { type: 'string', example: 'Madre' },
+                type: ref('GuardianType'),
+                hasFaceEnrollment: { type: 'boolean' },
+              },
+            },
+          },
+          pickup: {
+            type: 'object',
+            nullable: true,
+            description: 'Solo si ya fue recogido',
+            properties: {
+              pickupId: { type: 'string', format: 'uuid' },
+              pickedUpBy: { type: 'string', example: 'Jorge Ramírez Soto' },
+              guardianId: { type: 'string', format: 'uuid', nullable: true },
+              relationship: nullableString({ example: 'Tío' }),
+              occurredAt: { type: 'string', format: 'date-time' },
+              time: { type: 'string', example: '13:42' },
+              photoUrl: nullableString({
+                description:
+                  'URL temporal de la foto del recojo. null si no hay foto, venció, el colegio no muestra fotos, o quien recogió es un ' +
+                  'tutor que no autorizó que su foto aparezca para los otros tutores.',
+              }),
+            },
+          },
+        },
+      },
+      StudentStatusDetail: {
+        type: 'object',
+        properties: {
+          pickupId: { type: 'string', format: 'uuid' },
+          code: { type: 'string', example: 'RET-20261211-000042' },
+          student: ref('PortalStudent'),
+          pickedUpBy: { type: 'string', example: 'Jorge Ramírez Soto' },
+          guardianId: { type: 'string', format: 'uuid', nullable: true },
+          relationship: nullableString({ example: 'Tío', description: 'Parentesco con el alumno, si quien recogió es un tutor o adulto autorizado' }),
+          occurredAt: { type: 'string', format: 'date-time' },
+          time: { type: 'string', example: '13:42' },
+          method: ref('ValidationMethod'),
+          validation: {
+            type: 'string',
+            enum: ['STATION', 'CODE', 'MANUAL'],
+            description: 'STATION: reconocimiento facial en estación · CODE: código de recojo temporal · MANUAL: por el personal de puerta (documento, manual o salió solo)',
+          },
+          validationLabel: { type: 'string', example: 'En estación' },
+          station: {
+            type: 'object',
+            nullable: true,
+            properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string', example: 'Puerta principal' }, code: { type: 'string', example: 'EST-01' } },
+          },
+          school: { type: 'string', example: 'Colegio San Martín' },
+        },
+      },
+      PickupRectifyRequest: {
+        type: 'object',
+        required: ['authorized'],
+        properties: {
+          authorized: { type: 'boolean', description: 'true = quien recogió estaba autorizado; false = no lo estaba (se envía una alerta al colegio)' },
+          note: { type: 'string', maxLength: 150, example: 'No conozco a esta persona' },
+        },
+      },
+      PickupRectifyResult: {
+        type: 'object',
+        properties: {
+          pickupId: { type: 'string', format: 'uuid' },
+          authorized: { type: 'boolean' },
+          alertId: { type: 'string', format: 'uuid', nullable: true, description: 'Alerta creada para el colegio (solo con authorized = false)' },
+        },
+      },
+      PickupCodeRequest: {
+        type: 'object',
+        required: ['recipientName', 'recipientDocumentTypeId', 'recipientDocument'],
+        properties: {
+          recipientName: { type: 'string', maxLength: 120, example: 'Rosa Quispe Huamán', description: 'Persona que recogerá al alumno' },
+          recipientDocumentTypeId: { type: 'string', format: 'uuid', description: 'Tipo de documento (GET /api/document-types)' },
+          recipientDocument: { type: 'string', maxLength: 12, example: '43218765', description: 'Longitud según su tipo; lo verifica la puerta' },
+        },
+      },
+      PickupCodeCreated: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          code: { type: 'string', example: 'K7M2QX9P', description: 'Solo se devuelve aquí (se guarda su hash)' },
+          recipientName: { type: 'string', example: 'Rosa Quispe Huamán' },
+          recipientDocument: { type: 'string', example: '43218765' },
+          expiresAt: { type: 'string', format: 'date-time', description: '12 horas después de crearlo' },
+        },
+      },
+      PickupCodeCheck: {
+        type: 'object',
+        properties: {
+          studentId: { type: 'string', format: 'uuid' },
+          firstName: { type: 'string', example: 'Lucía' },
+          lastName: { type: 'string', example: 'Torres Ramos' },
+          grade: nullableString({ example: '3°' }),
+          section: nullableString({ example: 'A' }),
+          recipientName: { type: 'string', example: 'Rosa Quispe Huamán' },
+          recipientDocumentType: nullableString({ example: 'DNI' }),
+          recipientDocument: { type: 'string', example: '43218765' },
+          requestedBy: nullableString({ example: 'María Torres Díaz', description: 'Tutor que generó el código' }),
+          expiresAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      PortalEnrollmentRequest: {
+        type: 'object',
+        description:
+          'Mismo body que POST /api/enrollments sin `person` (la persona la fija la ruta): consentimiento (consent = true o consentAt), ' +
+          'engine, parametersVersion y poses. Si la persona ya tiene enrolamiento, se reemplaza (reenrolamiento).',
+        required: ['engine', 'parametersVersion', 'poses'],
+        properties: {
+          consent: { type: 'boolean', example: true, description: 'true = la persona da ahora su consentimiento biométrico' },
+          ...enrollmentCaptureProps,
+          ...enrollmentDateProps,
+        },
+        example: { consent: true, engine: { name: 'human', version: '3.3.6' }, parametersVersion: 3, poses: samplePoses },
+      },
+      PortalEnrollmentResult: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid', description: 'Id del enrolamiento' },
+          created: { type: 'boolean', description: 'true = enrolamiento nuevo (201); false = reenrolamiento (200)' },
+        },
+      },
+      AlertItem: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          type: { type: 'string', enum: ['UNREGISTERED_FACE', 'POSSIBLE_FRAUD', 'CODE_REJECTED', 'GUARDIAN_DISPUTED'] },
+          detail: { type: 'string', example: 'María Torres Díaz reporta que Jorge Ramírez no está autorizado a recoger a Lucía Torres (recojo RET-20261211-000042)' },
+          createdAt: { type: 'string', format: 'date-time' },
+          resolvedAt: { type: 'string', format: 'date-time', nullable: true },
+          note: nullableString({ description: 'Nota de quien la resolvió' }),
+          student: {
+            type: 'object',
+            nullable: true,
+            properties: { id: { type: 'string', format: 'uuid' }, firstName: { type: 'string' }, lastName: { type: 'string' } },
+          },
+          pickup: {
+            type: 'object',
+            nullable: true,
+            properties: {
+              id: { type: 'string', format: 'uuid' },
+              code: { type: 'string', example: 'RET-20261211-000042' },
+              pickedUpBy: { type: 'string' },
+              occurredAt: { type: 'string', format: 'date-time' },
+              photoUrl: nullableString({ description: 'URL temporal de la foto del recojo; null sin foto o si venció' }),
+            },
+          },
         },
       },
       GuardianStudentItem: {
@@ -1027,6 +1229,13 @@ const openapi = {
             format: 'uuid',
             description:
               'Apoderado que recoge. Con status AUTHORIZED y method CODE / NATIONAL_ID debe tener una autorización vigente con canPickUp.',
+          },
+          pickupCode: {
+            type: 'string',
+            example: 'K7M2QX9P',
+            description:
+              'Código de recojo temporal que generó el tutor en el portal de padres. Obligatorio con method CODE y status AUTHORIZED: ' +
+              'debe ser del alumno, estar vigente (12 horas) y sin usar. Queda usado con este recojo. pickedUpBy por defecto es la persona del código.',
           },
           pickedUpBy: { type: 'string', maxLength: 120, example: 'María Torres' },
           confidence: { type: 'number', minimum: 0, maximum: 100, description: 'Similitud del reconocimiento facial' },
@@ -2553,6 +2762,75 @@ const openapi = {
         },
       },
     },
+    '/api/pickups/code/validate': {
+      post: {
+        tags: ['Pickups'],
+        summary: 'Verificar un código de recojo temporal',
+        description:
+          'La puerta comprueba el código que muestra la persona: devuelve el alumno y a quién corresponde, para verificar su documento. ' +
+          'No consume el código: queda usado al registrar el recojo con POST /api/pickups (method CODE, pickupCode).',
+        security: bearer,
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                required: ['code'],
+                properties: { code: { type: 'string', example: 'K7M2QX9P' }, schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN' } },
+              },
+            },
+          },
+        },
+        responses: {
+          200: ok('Código vigente', ref('PickupCodeCheck')),
+          400: errorResponse('Falta el código'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+          404: errorResponse('Código inexistente en el colegio'),
+          410: errorResponse('Código ya usado, anulado o expirado'),
+        },
+      },
+    },
+
+    // ---- Alerts
+    '/api/alerts': {
+      get: {
+        tags: ['Alerts'],
+        summary: 'Listar alertas (paginado)',
+        description: 'Más recientes primero. Las de un recojo incluyen su foto.',
+        security: bearer,
+        parameters: [
+          query('type', { type: 'string', enum: ['UNREGISTERED_FACE', 'POSSIBLE_FRAUD', 'CODE_REJECTED', 'GUARDIAN_DISPUTED'] }, 'Tipo exacto'),
+          query('resolved', { type: 'boolean' }, 'true = resueltas, false = pendientes'),
+          query('schoolId', { type: 'string', format: 'uuid' }, 'Colegio exacto (solo SUPERADMIN)'),
+          ...paginationParams,
+        ],
+        responses: {
+          200: okPage('Página de alertas', ref('AlertItem')),
+          400: errorResponse('Filtro o paginación inválidos'),
+          401: unauthorized,
+          403: forbidden,
+        },
+      },
+    },
+    '/api/alerts/{id}/resolve': {
+      put: {
+        tags: ['Alerts'],
+        summary: 'Marcar una alerta como resuelta',
+        security: bearer,
+        parameters: [idParam],
+        requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { note: { type: 'string', maxLength: 300 } } } } } },
+        responses: {
+          200: okId('Id de la alerta'),
+          400: errorResponse('Nota demasiado larga'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Alerta no encontrada (o de otro colegio)'),
+          409: errorResponse('La alerta ya fue resuelta'),
+        },
+      },
+    },
 
     // ---- Staff
     '/api/staff': {
@@ -3152,15 +3430,37 @@ const openapi = {
       put: {
         tags: ['Guardian Portal'],
         summary: 'Actualizar el perfil del tutor autenticado',
-        description: 'Cambia nombre, correo (también su login), teléfono y preferencias de fotos. Se ignoran otros campos.',
+        description:
+          'Cambia solo los campos enviados: name, email (también su login), phone, receivesPhotos y las dos autorizaciones: ' +
+          '`biometricConsent` (registro y uso de su rostro, necesaria para registrarlo; retirarla elimina su enrolamiento facial) e ' +
+          '`imageUseAuthorized` (su foto en los avisos de salida que reciben los otros tutores, opcional). ' +
+          'Se ignoran otros campos (el documento solo lo cambia el colegio).',
         security: guardianBearer,
-        requestBody: { required: true, content: { 'application/json': { schema: ref('GuardianProfileRequest'), example: { phone: '+51912345678', receivesPhotos: false } } } },
+        requestBody: { required: true, content: { 'application/json': { schema: ref('GuardianProfileRequest'), example: { biometricConsent: true, imageUseAuthorized: false } } } },
         responses: {
           200: ok('Perfil actualizado', ref('GuardianProfile')),
           400: errorResponse('Datos inválidos'),
           401: unauthorized,
           404: errorResponse('La cuenta no está vinculada a un tutor'),
           409: errorResponse('El correo ya está registrado en otra cuenta'),
+        },
+      },
+    },
+    '/api/guardian-portal/me/enrollment': {
+      put: {
+        tags: ['Guardian Portal'],
+        summary: 'Guardar mi rostro (enrolamiento facial)',
+        description:
+          'Crea el enrolamiento del tutor autenticado o lo reemplaza. Requiere su consentimiento biométrico: ya dado (biometricConsent en PUT /me) ' +
+          'o enviado aquí (consent = true), que también lo registra.',
+        security: guardianBearer,
+        requestBody: { required: true, content: json('PortalEnrollmentRequest') },
+        responses: {
+          200: ok('Enrolamiento reemplazado', ref('PortalEnrollmentResult')),
+          201: ok('Enrolamiento creado', ref('PortalEnrollmentResult')),
+          400: errorResponse('Falta el consentimiento, o captura inválida (engine, parametersVersion, poses)'),
+          401: unauthorized,
+          404: errorResponse('La cuenta no está vinculada a un tutor'),
         },
       },
     },
@@ -3229,6 +3529,97 @@ const openapi = {
           401: unauthorized,
           403: errorResponse('La persona es un tutor'),
           404: errorResponse('Alumno no encontrado, el usuario no es su tutor, o la persona no está vinculada al alumno'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/guardians/{guardianId}/enrollment': {
+      put: {
+        tags: ['Guardian Portal'],
+        summary: 'Guardar el rostro de un adulto autorizado de mi alumno',
+        description:
+          'Solo si el usuario es tutor del alumno, y para adultos autorizados (AUTHORIZED) que no tienen cuenta propia (los que tienen cuenta ' +
+          'registran su rostro ellos mismos). El body debe traer el consentimiento de esa persona. Crea el enrolamiento o lo reemplaza.',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }, { name: 'guardianId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        requestBody: { required: true, content: json('PortalEnrollmentRequest') },
+        responses: {
+          200: ok('Enrolamiento reemplazado', ref('PortalEnrollmentResult')),
+          201: ok('Enrolamiento creado', ref('PortalEnrollmentResult')),
+          400: errorResponse('Falta el consentimiento, o captura inválida (engine, parametersVersion, poses)'),
+          401: unauthorized,
+          403: errorResponse('La persona es un tutor o tiene su propia cuenta'),
+          404: errorResponse('Alumno no encontrado, el usuario no es su tutor, o la persona no está vinculada al alumno'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/status': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Estado del alumno hoy',
+        description:
+          'Para cualquier tutor o adulto autorizado vigente del alumno. Hora de entrada y de salida del horario de hoy, hora de llegada, ' +
+          'quiénes pueden recogerlo y su estado: En colegio, Por recoger o Recogido (con quién lo recogió, parentesco, hora y foto).',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: ok('Estado', ref('StudentStatus')),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/status/detail': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Detalle del recojo de hoy',
+        description: 'Datos del alumno, quién lo recogió y su parentesco, cómo se validó (estación, código o manual), la estación y el colegio.',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: ok('Detalle', ref('StudentStatusDetail')),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado, sin vínculo vigente, o aún no recogido hoy'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/pickups/{pickupId}/rectify': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Rectificar un recojo (confirmar o reportar a quien recogió)',
+        description:
+          'Solo tutores del alumno. authorized = false crea una alerta GUARDIAN_DISPUTED para el colegio con el recojo y su foto ' +
+          '(GET /api/alerts), si el colegio lo permite (disputeButtonEnabled). La respuesta queda también en el aviso de salida del tutor.',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }, { name: 'pickupId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        requestBody: { required: true, content: json('PickupRectifyRequest') },
+        responses: {
+          200: ok('Rectificación registrada', ref('PickupRectifyResult')),
+          400: errorResponse('Falta authorized o nota demasiado larga'),
+          401: unauthorized,
+          403: errorResponse('El colegio no permite reportar recojos'),
+          404: errorResponse('Alumno o recojo no encontrado, o el usuario no es su tutor'),
+          409: errorResponse('El recojo ya fue reportado y la alerta sigue pendiente'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/pickup-codes': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Generar un código de recojo temporal',
+        description:
+          'Cuando ninguna de las personas autorizadas puede recoger al alumno: código para una persona concreta (nombre y documento), ' +
+          'válido 12 horas y de un solo uso (se desactiva al registrar el recojo). Sigue la configuración del colegio: codeEnabled, ' +
+          'codeIssuer (PRIMARY_GUARDIANS = solo tutores) y codesPerStudentPerDay.',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        requestBody: { required: true, content: json('PickupCodeRequest') },
+        responses: {
+          201: ok('Código generado', ref('PickupCodeCreated')),
+          400: errorResponse('Datos inválidos, tipo de documento inexistente o documento con longitud incorrecta'),
+          401: unauthorized,
+          403: errorResponse('El colegio no usa códigos o solo los tutores pueden generarlos'),
+          404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
+          409: errorResponse('Se alcanzó el máximo de códigos de hoy para el alumno'),
         },
       },
     },

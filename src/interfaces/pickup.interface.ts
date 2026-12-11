@@ -37,7 +37,28 @@ export interface PickupInput {
     mediaId?: unknown; // photo already uploaded through /api/media
     photoType?: unknown;
     guardianNotified?: unknown;
+    pickupCode?: unknown; // temporary code typed at the door; required for an AUTHORIZED pickup by CODE
     template?: unknown; // rejected: only POST /api/pickups/station takes it
+}
+
+// Body of POST /api/pickups/code/validate.
+export interface PickupCodeCheckInput {
+    code?: unknown;
+    schoolId?: unknown; // SUPERADMIN only
+}
+
+// Response of POST /api/pickups/code/validate: who the code lets pick up which student.
+export interface PickupCodeCheck {
+    studentId: string;
+    firstName: string;
+    lastName: string;
+    grade: string | null;
+    section: string | null;
+    recipientName: string;
+    recipientDocumentType: string | null;
+    recipientDocument: string;
+    requestedBy: string | null;
+    expiresAt: string;
 }
 
 // Body of POST /api/pickups/station (JSON or multipart/form-data): stationId, guardianId and template (LearnedTemplateInput,

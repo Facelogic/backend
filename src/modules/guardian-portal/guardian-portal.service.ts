@@ -1,8 +1,20 @@
 import crypto from "node:crypto";
-import { Op, UniqueConstraintError } from "sequelize";
+import { Op, UniqueConstraintError, type Transaction } from "sequelize";
 import config from "../../config/index.ts";
 import { UserStatus } from "../../constants/user-status.ts";
-import { Authorization, DocumentType, Guardian, Role, School, sequelize, Student, User } from "../../db/models/index.ts";
+import {
+    Authorization,
+    DocumentType,
+    FaceEnrollment,
+    FaceTemplate,
+    Guardian,
+    LearnedFaceTemplate,
+    Role,
+    School,
+    sequelize,
+    Student,
+    User,
+} from "../../db/models/index.ts";
 import {
     GUARDIAN_ROLE_CODE,
     guardianConflict,
@@ -28,6 +40,7 @@ import { limaIsoDate } from "../../utils/date.util.ts";
 import { isUuid } from "../../utils/text.util.ts";
 import { addGuardian, listForStudent, parseAuthorizedPersonInput, revokeGuardian } from "../student/student-guardian.service.ts";
 import HttpError from "../../utils/http-error.ts";
+import { parseBoolean } from "../../utils/parse.util.ts";
 import { hashPassword } from "../../utils/password.ts";
 
 // Parents' web (public part + the logged-in guardian). Flow:
@@ -144,6 +157,7 @@ async function findOwnGuardian(user?: UserInstance): Promise<GuardianInstance> {
         include: [
             { model: School, as: 'school', attributes: ['id', 'name'] },
             { model: DocumentType, as: 'documentType', attributes: ['name'] },
+            { model: FaceEnrollment, as: 'faceEnrollment', attributes: ['id'] },
         ],
     });
     if (!guardian) throw new HttpError(404, 'La cuenta no está vinculada a un tutor');
@@ -163,6 +177,9 @@ function toProfile(guardian: GuardianInstance): GuardianProfile {
         school: guardian.school ? { id: guardian.school.id, name: guardian.school.name } : null,
         receivesPhotos: guardian.receivesPhotos,
         imageUseAuthorized: guardian.imageUseAuthorized,
+        biometricConsent: guardian.consentSignedAt !== null,
+        biometricConsentAt: guardian.consentSignedAt ? guardian.consentSignedAt.toISOString() : null,
+        hasFaceEnrollment: Boolean(guardian.faceEnrollment),
         appStatus: guardian.appStatus,
     };
 }
@@ -171,18 +188,40 @@ export async function getProfile(user?: UserInstance): Promise<GuardianProfile> 
     return toProfile(await findOwnGuardian(user));
 }
 
-// PUT /api/guardian-portal/me. The guardian can change its name, email (also its login), phone and photo
-// preferences; the document is only changed by the school. Other fields in the body are ignored.
+// PUT /api/guardian-portal/me. The guardian can change its name, email (also its login), phone, photo preferences and
+// its two authorizations; the document is only changed by the school. Other fields in the body are ignored.
+//   - biometricConsent: registration and use of its face for pickups. Required for the school to enroll its face.
+//     Withdrawing it deletes its face enrollment and every template (the school must enroll it again after a new
+//     consent). The date of the consent is kept in "Guardian"."consentSignedAt".
+//   - imageUseAuthorized (optional): its photo can appear in the exit notices the other guardians receive.
 export async function updateProfile(input: GuardianProfileInput, user?: UserInstance): Promise<GuardianProfile> {
     const guardian = await findOwnGuardian(user);
     const { name, email, phone, receivesPhotos, imageUseAuthorized } = input;
     const changes = parseGuardianChanges({ name, email, phone, receivesPhotos, imageUseAuthorized }, true);
+    const biometricConsent = input.biometricConsent === undefined ? undefined : parseBoolean('biometricConsent', input.biometricConsent);
+
     try {
-        await sequelize.transaction((transaction) => saveGuardianChanges(guardian, changes, transaction));
+        await sequelize.transaction(async (transaction) => {
+            await saveGuardianChanges(guardian, changes, transaction);
+            if (biometricConsent === true && !guardian.consentSignedAt) {
+                await guardian.update({ consentSignedAt: new Date() }, { transaction });
+            } else if (biometricConsent === false && guardian.consentSignedAt) {
+                await guardian.update({ consentSignedAt: null }, { transaction });
+                await deleteFaceData(guardian.id, transaction);
+            }
+        });
     } catch (err) {
         throw guardianConflict(err) ?? err;
     }
-    return toProfile(guardian);
+    return toProfile(await findOwnGuardian(user));
+}
+
+// Without biometric consent no face data of the guardian may be kept: its enrollment, templates and learned templates.
+async function deleteFaceData(guardianId: string, transaction: Transaction): Promise<void> {
+    const enrollment = await FaceEnrollment.findOne({ where: { guardianId }, attributes: ['id'], transaction });
+    if (enrollment) await FaceTemplate.destroy({ where: { faceEnrollmentId: enrollment.id }, transaction });
+    await LearnedFaceTemplate.destroy({ where: { guardianId }, transaction });
+    if (enrollment) await enrollment.destroy({ transaction });
 }
 
 // ---- People who can pick up the guardian's children ----------------------------------------------------------------

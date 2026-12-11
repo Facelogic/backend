@@ -30,6 +30,7 @@ import enrollmentRoutes from './modules/enrollment/enrollment.routes.ts';
 import classroomRoutes from './modules/classroom/classroom.routes.ts';
 import guardianRoutes from './modules/guardian/guardian.routes.ts';
 import guardianPortalRoutes from './modules/guardian-portal/guardian-portal.routes.ts';
+import alertRoutes from './modules/alert/alert.routes.ts';
 
 const app = express();
 const options = {
@@ -87,6 +88,7 @@ app.use('/api/classrooms', classroomRoutes);
 app.use('/api/enrollments', enrollmentRoutes);
 app.use('/api/guardians', guardianRoutes);
 app.use('/api/guardian-portal', guardianPortalRoutes);
+app.use('/api/alerts', alertRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Recurso no encontrado' });

@@ -13,7 +13,8 @@ export default function definePickupCode(sequelize: Sequelize) {
       studentId: { type: DataTypes.UUID, allowNull: false },
       requestedById: { type: DataTypes.UUID, allowNull: false },
       recipientName: { type: DataTypes.STRING(120), allowNull: false },
-      recipientNationalId: { type: DataTypes.CHAR(8), allowNull: false },
+      recipientDocumentTypeId: { type: DataTypes.UUID, allowNull: false },
+      recipientDocument: { type: DataTypes.STRING(12), allowNull: false },
       fingerprint: { type: DataTypes.CHAR(64), allowNull: false, unique: true },
       expiresAt: { type: DataTypes.DATE(3), allowNull: false },
       status: { type: DataTypes.ENUM(...CodeStatus), defaultValue: 'VALID', allowNull: false },
@@ -27,6 +28,7 @@ export default function definePickupCode(sequelize: Sequelize) {
       PickupCode.belongsTo(models.School, { foreignKey: 'schoolId', as: 'school' });
       PickupCode.belongsTo(models.Student, { foreignKey: 'studentId', as: 'student' });
       PickupCode.belongsTo(models.Guardian, { foreignKey: 'requestedById', as: 'requestedBy' });
+      PickupCode.belongsTo(models.DocumentType, { foreignKey: 'recipientDocumentTypeId', as: 'recipientDocumentType' });
       PickupCode.hasOne(models.Pickup, { foreignKey: 'pickupCodeId', as: 'pickup' });
     },
   });

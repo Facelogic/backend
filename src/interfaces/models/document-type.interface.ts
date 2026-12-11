@@ -1,5 +1,6 @@
 import type { Model, NonAttribute, Optional } from 'sequelize';
 import type { GuardianInstance } from './guardian.interface.ts';
+import type { PickupCodeInstance } from './pickup-code.interface.ts';
 import type { StudentInstance } from './student.interface.ts';
 import type { UserInstance } from './user.interface.ts';
 
@@ -18,4 +19,5 @@ export interface DocumentTypeInstance extends Model<DocumentTypeAttributes, Docu
     users?: NonAttribute<UserInstance[]>;
     students?: NonAttribute<StudentInstance[]>;
     guardians?: NonAttribute<GuardianInstance[]>;
+    pickupCodes?: NonAttribute<PickupCodeInstance[]>;
 }

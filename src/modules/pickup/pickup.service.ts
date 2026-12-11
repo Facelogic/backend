@@ -15,12 +15,15 @@ import {
     Student,
     sequelize,
 } from "../../db/models/index.ts";
+import { consumePickupCode, findUsablePickupCode } from "../../helper/pickup-code.helper.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import { kindFor } from "../../helper/media.helper.ts";
 import type { PickupAttributes, PickupInstance } from "../../interfaces/models/pickup.interface.ts";
 import type { StudentInstance } from "../../interfaces/models/student.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import type {
+    PickupCodeCheck,
+    PickupCodeCheckInput,
     PickupCreated,
     PickupInput,
     PickupListFilters,
@@ -208,10 +211,14 @@ async function record(
 
     const guardianId = parseUuid('guardianId', input.guardianId, fromStation);
     let guardianName: string | null = null;
+    // A registered guardian's photo only goes in the EXIT notices the other guardians receive if it authorized it
+    // ("Guardian"."imageUseAuthorized").
+    let pickerAllowsPhoto = true;
     if (guardianId) {
-        const guardian = await Guardian.findByPk(guardianId, { attributes: ['id', 'schoolId', 'name'] });
+        const guardian = await Guardian.findByPk(guardianId, { attributes: ['id', 'schoolId', 'name', 'imageUseAuthorized'] });
         if (!guardian || guardian.schoolId !== schoolId) throw new HttpError(400, 'Apoderado no encontrado en el colegio');
         guardianName = guardian.name;
+        pickerAllowsPhoto = guardian.imageUseAuthorized;
         if (status === 'AUTHORIZED' && IDENTIFIED_METHODS.includes(method)) {
             const authorization = await Authorization.findOne({
                 where: { ...activeAuthorizationWhere(studentId), guardianId, canPickUp: true },
@@ -221,7 +228,19 @@ async function record(
         }
     }
 
+    // An AUTHORIZED pickup by CODE needs the temporary code the guardian created (see pickup-code.helper.ts): it must be
+    // for this student, and it is marked USED with the pickup.
+    let pickupCodeId: string | null = null;
+    let recipientName: string | null = null;
+    if (method === 'CODE' && status === 'AUTHORIZED') {
+        const pickupCode = await findUsablePickupCode(schoolId, input.pickupCode);
+        if (pickupCode.studentId !== studentId) throw new HttpError(400, 'El código de recojo no corresponde al estudiante');
+        pickupCodeId = pickupCode.id;
+        recipientName = pickupCode.recipientName;
+    }
+
     const pickedUpBy = parseText('pickedUpBy', input.pickedUpBy, 120)
+        ?? recipientName
         ?? guardianName
         ?? (method === 'UNACCOMPANIED' ? UNACCOMPANIED_LABEL : null);
     if (!pickedUpBy) throw new HttpError(400, 'pickedUpBy es obligatorio cuando no se envía guardianId');
@@ -273,6 +292,7 @@ async function record(
 
     try {
         return await sequelize.transaction(async (transaction) => {
+            if (pickupCodeId) await consumePickupCode(pickupCodeId, transaction);
             const code = await nextCode(occurredAt, transaction);
             await Pickup.create({
                 id: pickupId,
@@ -290,6 +310,7 @@ async function record(
                 manualReason,
                 noPhotoReason: photo ? null : noPhotoReason,
                 photosExpireAt: photo ? new Date(occurredAt.getTime() + retentionDays * DAY_MS) : null,
+                pickupCodeId,
             }, { transaction });
 
             const saved = await saveTemplate(template, { schoolId, stationId, pickupId }, transaction);
@@ -316,7 +337,7 @@ async function record(
                     pickupId,
                     sentAt,
                     delivered: true,
-                    withPhoto: Boolean(photo) && showsPhoto && (a.guardian?.receivesPhotos ?? false),
+                    withPhoto: Boolean(photo) && showsPhoto && pickerAllowsPhoto && (a.guardian?.receivesPhotos ?? false),
                 })), { transaction });
             }
 
@@ -328,6 +349,29 @@ async function record(
         if (err instanceof ForeignKeyConstraintError) throw new HttpError(400, 'Colegio, estudiante, estación o apoderado no encontrado');
         throw err;
     }
+}
+
+// ---- Temporary pickup codes
+
+// POST /api/pickups/code/validate: the door checks a temporary code before letting the student go. Read-only: the code
+// is used up by the pickup registered with it (POST /api/pickups, method CODE, pickupCode).
+export async function checkCode(input: PickupCodeCheckInput, currentUser?: UserInstance): Promise<PickupCodeCheck> {
+    if (!currentUser) throw new HttpError(401, 'No autenticado');
+    const schoolId = resolveSchoolId(currentUser, input.schoolId);
+    const pickupCode = await findUsablePickupCode(schoolId, input.code);
+    const student = pickupCode.student!;
+    return {
+        studentId: student.id,
+        firstName: student.firstName,
+        lastName: student.lastName,
+        grade: student.classroom?.grade ?? null,
+        section: student.classroom?.section ?? null,
+        recipientName: pickupCode.recipientName,
+        recipientDocumentType: pickupCode.recipientDocumentType?.name ?? null,
+        recipientDocument: pickupCode.recipientDocument,
+        requestedBy: pickupCode.requestedBy?.name ?? null,
+        expiresAt: pickupCode.expiresAt.toISOString(),
+    };
 }
 
 // ---- List
@@ -385,7 +429,7 @@ function buildWhere(filters: PickupListFilters, currentUser: UserInstance): Wher
 }
 
 // First available photo of each pickup (lowest sequence, not deleted), as a temporary URL.
-async function photoUrls(pickups: PickupInstance[]): Promise<Map<string, string>> {
+export async function photoUrls(pickups: PickupInstance[]): Promise<Map<string, string>> {
     const now = new Date();
     const ids = pickups.filter((p) => !p.photosExpireAt || p.photosExpireAt > now).map((p) => p.id);
     if (!ids.length) return new Map();

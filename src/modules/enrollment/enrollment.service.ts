@@ -184,6 +184,12 @@ function parseConsent(input: EnrollmentInput): Date {
     return new Date();
 }
 
+// The consent given when enrolling a guardian's face is its biometric consent ("Guardian"."consentSignedAt", the same
+// one it gives or withdraws from the parents' web). Kept if it had already given it.
+async function recordGuardianConsent(guardianId: string, consentAt: Date, transaction: Transaction): Promise<void> {
+    await Guardian.update({ consentSignedAt: consentAt }, { where: { id: guardianId, consentSignedAt: null }, transaction });
+}
+
 function handleWriteError(err: unknown): never {
     if (err instanceof HttpError) throw err;
     if (err instanceof UniqueConstraintError) throw new HttpError(409, 'La persona ya tiene un enrolamiento registrado');
@@ -382,6 +388,7 @@ export async function create(input: EnrollmentInput, currentUser?: UserInstance)
                 { transaction },
             );
             await saveTemplates(enrollment.id, templates, transaction);
+            if (guardianId) await recordGuardianConsent(guardianId, consentAt, transaction);
             return enrollment.id;
         });
     } catch (err) {
@@ -410,6 +417,7 @@ export async function update(id: string, input: EnrollmentInput, currentUser?: U
     try {
         await sequelize.transaction(async (transaction) => {
             await saveTemplates(enrollment.id, templates, transaction);
+            if (enrollment.guardianId) await recordGuardianConsent(enrollment.guardianId, consentAt, transaction);
             await LearnedFaceTemplate.destroy({ where: { faceEnrollmentId: enrollment.id }, transaction });
             await enrollment.update(
                 { ...capture, poses: templates.length, consentAt, enrolledAt, learnedTemplates: 0, lastTemplateAt: null },

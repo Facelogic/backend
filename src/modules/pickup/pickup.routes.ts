@@ -11,5 +11,7 @@ router.get('/', controller.list);
 // JSON, or multipart/form-data with a `photo` file.
 router.post('/', controller.create);
 router.post('/station', controller.createFromStation); // authorized by face recognition, with its template
+// Checks a temporary pickup code (read-only; the pickup with method CODE uses it up).
+router.post('/code/validate', controller.checkCode);
 
 export default router;

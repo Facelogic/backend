@@ -23,6 +23,8 @@ export interface StudentGuardianItem {
     expired: boolean;
     receivesPhotos: boolean;
     imageUseAuthorized: boolean;
+    // When it authorized the registration and use of its face (biometric data); null = not authorized.
+    biometricConsentAt: string | null;
     appStatus: AppStatus;
     // The guardian created its account in the parents' web.
     hasAccount: boolean;
@@ -61,7 +63,11 @@ export interface GuardianUpdateInput {
 }
 
 // Body of PUT /api/guardian-portal/me (the logged-in guardian): only the fields sent are changed.
-export type GuardianProfileInput = Pick<GuardianUpdateInput, 'name' | 'email' | 'phone' | 'receivesPhotos' | 'imageUseAuthorized'>;
+// biometricConsent: "Autorizo el registro y uso de mi rostro (dato biométrico) para el recojo de mis hijos" (required to
+// enroll its face). imageUseAuthorized: "Autorizo que mi foto aparezca en los avisos de salida que reciben los otros tutores".
+export interface GuardianProfileInput extends Pick<GuardianUpdateInput, 'name' | 'email' | 'phone' | 'receivesPhotos' | 'imageUseAuthorized'> {
+    biometricConsent?: unknown;
+}
 
 // Body of POST /api/guardian-portal/invitation/validate and (with password) POST /api/guardian-portal/account.
 export interface GuardianInvitationInput {
@@ -87,6 +93,9 @@ export interface GuardianProfile {
     school: { id: string; name: string } | null;
     receivesPhotos: boolean;
     imageUseAuthorized: boolean;
+    biometricConsent: boolean;
+    biometricConsentAt: string | null;
+    hasFaceEnrollment: boolean;
     appStatus: AppStatus;
 }
 

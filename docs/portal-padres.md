@@ -18,7 +18,8 @@ Padre elige su contraseña  ──►  POST /account  (crea su usuario)
                                                           │
 Padre inicia sesión con su correo  ──►  POST /login  (cookie guardian_session)
                                                           │
-Perfil (/me) · sus alumnos (/students) · quién los recoge (/students/:id/guardians)
+Perfil (/me) · rostro (/me/enrollment) · sus alumnos (/students) · quién los recoge (/students/:id/guardians)
+Estado del día (/students/:id/status) · detalle del recojo · rectificar · código de recojo temporal
 ```
 
 Prefijo de todas las rutas: `/api/guardian-portal`.
@@ -135,6 +136,9 @@ Separación del panel del colegio:
     "school": { "id": "…", "name": "Colegio San Martín" },
     "receivesPhotos": true,
     "imageUseAuthorized": false,
+    "biometricConsent": true,
+    "biometricConsentAt": "2026-12-11T15:30:00.000Z",
+    "hasFaceEnrollment": true,
     "appStatus": "INSTALLED"
   }
 }
@@ -142,13 +146,29 @@ Separación del panel del colegio:
 
 ### `PUT /me`
 
-Solo se cambian los campos enviados: `name`, `email`, `phone`, `receivesPhotos`, `imageUseAuthorized`. Los demás se
-ignoran (el documento solo lo cambia el colegio). `phone: null` o `""` lo borra. **El correo también es el login**:
-si cambia, el padre inicia sesión con el nuevo. Devuelve el perfil actualizado.
+Solo se cambian los campos enviados: `name`, `email`, `phone`, `receivesPhotos`, `biometricConsent` e
+`imageUseAuthorized`. Los demás se ignoran (el documento solo lo cambia el colegio). `phone: null` o `""` lo borra.
+**El correo también es el login**: si cambia, el padre inicia sesión con el nuevo. Devuelve el perfil actualizado.
+Los booleanos aceptan `true`/`false` (también `"true"`/`"false"` y `1`/`0`).
 
 ```json
-{ "phone": "+51912345678", "receivesPhotos": false }
+{ "biometricConsent": true, "imageUseAuthorized": false }
 ```
+
+#### Autorizaciones
+
+| Opción en pantalla | Campo | |
+|---|---|---|
+| Autorizo el registro y uso de mi rostro (dato biométrico) para el recojo de mis hijos. | `biometricConsent` | **Necesaria para registrar su rostro.** |
+| Autorizo que mi foto aparezca en los avisos de salida que reciben los otros tutores. | `imageUseAuthorized` | Opcional. Por defecto `false`. |
+
+- `biometricConsent: true` guarda la fecha de la autorización (`biometricConsentAt`, en BD `Guardian.consentSignedAt`).
+  El consentimiento que el colegio registra al enrolar el rostro también queda guardado aquí.
+- `biometricConsent: false` retira la autorización y **elimina su enrolamiento facial y todas sus plantillas**. Para
+  volver a usar el reconocimiento facial, debe autorizar de nuevo y el colegio debe volver a enrolarlo.
+- Sin `imageUseAuthorized`, los avisos de salida de un recojo hecho por esta persona se envían sin foto, aunque el
+  colegio muestre fotos y el tutor que recibe el aviso tenga `receivesPhotos = true`.
+- `receivesPhotos` es la preferencia contraria: si el tutor quiere recibir fotos en los avisos de salida.
 
 | Código | Cuándo |
 |---|---|
@@ -223,6 +243,148 @@ solo los quita el colegio** (403).
 | 403 | La persona es un tutor. |
 | 404 | El alumno no existe, el usuario no es su tutor, o la persona no está vinculada al alumno. |
 
+## 5. Registro del rostro (enrolamiento facial)
+
+El body es el mismo que el de `POST /api/enrollments`, pero **sin `person`**, porque la persona la fija la ruta. Lleva
+`consent` (o `consentAt`), `engine`, `parametersVersion` y `poses`, con las 3 poses y sus descriptores. Si la persona ya
+tiene enrolamiento, se reemplaza. Responde `201 { id, created: true }` al crearlo y `200 { id, created: false }` al
+reemplazarlo.
+
+| Método | Ruta | Quién | |
+|---|---|---|---|
+| PUT | `/me/enrollment` | El tutor, su propio rostro. | Si ya dio `biometricConsent` en `PUT /me`, no hace falta reenviar `consent`; si lo envía, queda registrado. |
+| PUT | `/students/:studentId/guardians/:guardianId/enrollment` | El tutor del alumno. | Solo para adultos autorizados (`AUTHORIZED`) **sin cuenta propia**. El body debe traer el consentimiento de esa persona. |
+
+Un tutor no puede registrar el rostro de otro tutor, porque cada uno registra el suyo. Un adulto autorizado con cuenta
+también registra su rostro él mismo.
+
+## 6. Estado del alumno
+
+### `GET /students/:studentId/status`
+
+Para cualquier tutor o adulto autorizado con vínculo vigente.
+
+```json
+{
+  "status": true,
+  "data": {
+    "student": { "id": "…", "firstName": "Lucía", "lastName": "Torres Ramos", "grade": "3°", "section": "A" },
+    "date": "2026-12-11",
+    "entryTime": "07:45",
+    "exitTime": "13:30",
+    "arrivalTime": "07:38",
+    "status": "PICKED_UP",
+    "statusLabel": "Recogido",
+    "pickupPersons": [
+      { "guardianId": "…", "name": "María Torres Díaz", "relationship": "Madre", "type": "TUTOR", "hasFaceEnrollment": true },
+      { "guardianId": "…", "name": "Jorge Ramírez Soto", "relationship": "Tío", "type": "AUTHORIZED", "hasFaceEnrollment": false }
+    ],
+    "pickup": {
+      "pickupId": "…",
+      "pickedUpBy": "Jorge Ramírez Soto",
+      "guardianId": "…",
+      "relationship": "Tío",
+      "occurredAt": "2026-12-11T18:42:00.000Z",
+      "time": "13:42",
+      "photoUrl": "https://…"
+    }
+  }
+}
+```
+
+- `entryTime` / `exitTime`: hora de entrada (la más temprana) y de salida (la más tardía) de los horarios activos del
+  aula del alumno que aplican hoy. Son `null` si hoy no tiene clases.
+- `arrivalTime`: hora de su llegada de hoy, si se registró.
+- `pickupPersons`: quiénes pueden recogerlo hoy (autorización vigente con `canPickUp`).
+
+| `status` | `statusLabel` | Cuándo |
+|---|---|---|
+| `PICKED_UP` | Recogido | Ya fue recogido hoy (cualquier recojo que no sea `DENIED`). Viene `pickup`. |
+| `PENDING_PICKUP` | Por recoger | Ya pasó `exitTime` y aún no lo recogen. |
+| `IN_SCHOOL` | En colegio | Entre `entryTime` (o su llegada, si fue antes) y `exitTime`. |
+| `OUT_OF_SCHEDULE` | Fuera de horario | Antes de la hora de entrada, o un día sin clases. |
+
+`pickup.photoUrl` es una URL temporal y sigue las mismas reglas que los avisos de salida: es `null` si no hay foto, si
+venció, si el colegio no muestra fotos (`notificationShowsPhoto`) o si quien recogió es un tutor que no dio
+`imageUseAuthorized` (salvo que sea el mismo usuario).
+
+### `GET /students/:studentId/status/detail`
+
+Detalle del recojo de hoy. Responde 404 si aún no lo recogen.
+
+```json
+{
+  "status": true,
+  "data": {
+    "pickupId": "…",
+    "code": "RET-20261211-000042",
+    "student": { "id": "…", "firstName": "Lucía", "lastName": "Torres Ramos", "grade": "3°", "section": "A" },
+    "pickedUpBy": "Jorge Ramírez Soto",
+    "guardianId": "…",
+    "relationship": "Tío",
+    "occurredAt": "2026-12-11T18:42:00.000Z",
+    "time": "13:42",
+    "method": "FACE",
+    "validation": "STATION",
+    "validationLabel": "En estación",
+    "station": { "id": "…", "name": "Puerta principal", "code": "EST-01" },
+    "school": "Colegio San Martín"
+  }
+}
+```
+
+| `validation` | `validationLabel` | `method` del recojo |
+|---|---|---|
+| `STATION` | En estación | `FACE` (reconocimiento facial en una estación) |
+| `CODE` | Por código | `CODE` (código de recojo temporal) |
+| `MANUAL` | Manual | `NATIONAL_ID`, `MANUAL` o `UNACCOMPANIED` (lo registró el personal de puerta) |
+
+`relationship` es `null` cuando quien recogió no es un tutor ni un adulto autorizado del alumno (por ejemplo, con
+código temporal). `station` es `null` si el recojo no se registró en una estación.
+
+### `POST /students/:studentId/pickups/:pickupId/rectify`
+
+Solo tutores. El tutor confirma si quien recogió al alumno estaba autorizado.
+
+```json
+// Petición
+{ "authorized": false, "note": "No conozco a esta persona" }
+
+// 200
+{ "status": true, "data": { "pickupId": "…", "authorized": false, "alertId": "…" } }
+```
+
+- `authorized: false` crea una alerta `GUARDIAN_DISPUTED` para el colegio, vinculada al recojo. El colegio la ve con la
+  foto en `GET /api/alerts` y la cierra con `PUT /api/alerts/:id/resolve`. Solo si el colegio tiene
+  `disputeButtonEnabled`; si no, responde 403. Si ya hay una alerta pendiente para ese recojo, responde 409.
+- En ambos casos, la respuesta (`CONFIRMED` / `DISPUTED`) queda guardada en el aviso de salida del tutor, si lo recibió.
+
+## 7. Código de recojo temporal
+
+Sirve cuando ninguna de las personas autorizadas puede recoger al alumno.
+
+### `POST /students/:studentId/pickup-codes`
+
+```json
+// Petición
+{ "recipientName": "Rosa Quispe Huamán", "recipientDocumentTypeId": "…", "recipientDocument": "43218765" }
+
+// 201
+{ "status": true, "data": { "id": "…", "code": "K7M2QX9P", "recipientName": "Rosa Quispe Huamán", "recipientDocument": "43218765", "expiresAt": "2026-12-12T02:00:00.000Z" } }
+```
+
+- **Dura 12 horas** y es para una persona concreta. El código solo se devuelve aquí, porque se guarda su hash: el padre
+  se lo comparte a esa persona.
+- Respeta la configuración del colegio:
+  - `codeEnabled`: si es `false`, responde 403.
+  - `codeIssuer`: con `PRIMARY_GUARDIANS` solo los tutores pueden generarlo; con `ALL_GUARDIANS`, cualquiera vinculado al alumno.
+  - `codesPerStudentPerDay`: máximo de códigos por alumno y día; al superarlo responde 409.
+- En la puerta:
+  1. `POST /api/pickups/code/validate { code }` devuelve el alumno y la persona (nombre y documento) para verificar su
+     identidad. No consume el código.
+  2. `POST /api/pickups` con `method: "CODE"` y `pickupCode` registra el recojo y **desactiva el código** (`USED`).
+     Si el código ya se usó, venció o es de otro alumno, el recojo se rechaza.
+
 ## Configuración
 
 | Variable | Por defecto | |
@@ -233,13 +395,17 @@ solo los quita el colegio** (403).
 | `GUARDIAN_AUTH_COOKIE_NAME` | `guardian_session` | Cookie de sesión del portal. |
 | `CORS_ORIGINS` | | Debe incluir el dominio de la web de padres. |
 
-Base de datos: migración `20261211000000-add-guardian-account` (o el script `src/db/sql/dev/20261211000000-add-guardian-account.sql`).
-Agrega a `Guardian` las columnas `email`, `userId`, `invitationCodeHash`, `invitationExpiresAt` e `invitationFailedAttempts`,
-y crea el rol `GUARDIAN`.
+Base de datos (con `npm run db:migrate` o los scripts de `src/db/sql/dev/`):
+
+- `20261211000000-add-guardian-account`: agrega a `Guardian` las columnas `email`, `userId`, `invitationCodeHash`,
+  `invitationExpiresAt` e `invitationFailedAttempts`, y crea el rol `GUARDIAN`.
+- `20261212000000-pickup-code-recipient-document`: en `PickupCode`, `recipientNationalId` (solo DNI) pasa a
+  `recipientDocument` + `recipientDocumentTypeId`.
 
 ## Limitaciones
 
 - `User.email` y `User.document` son únicos en todo el sistema. Una persona que es tutor en dos colegios, o que también es
   personal del colegio con el mismo correo o documento, solo puede tener una cuenta: la segunda recibe 409.
+- La configuración `codeValidity` del colegio (`UNTIL_18H` / `FOUR_HOURS`) no se usa: el código temporal siempre dura 12 horas.
 - Los tutores registrados antes de este cambio no tienen correo: el colegio debe agregárselo
   (`PUT /api/guardians/:id` con `email`), y en ese momento se les envía su código.
