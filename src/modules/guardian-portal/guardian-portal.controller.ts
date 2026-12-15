@@ -58,3 +58,21 @@ export async function removeStudentGuardian(req: Request<{ studentId: string; gu
     await portalService.removeStudentGuardian(req.params.studentId, req.params.guardianId, req.user);
     res.status(200).json({ status: true, data: req.params.guardianId });
 }
+
+// ---- Password recovery (public)
+
+export async function forgotPassword(req: Request, res: Response) {
+    const data = await portalService.forgotPassword(req.body ?? {});
+    res.status(200).json({ status: true, data });
+}
+
+export async function validatePasswordReset(req: Request, res: Response) {
+    const data = await portalService.validatePasswordReset(req.body ?? {});
+    res.status(200).json({ status: true, data });
+}
+
+export async function resetPassword(req: Request, res: Response) {
+    const data = await portalService.resetPassword(req.body ?? {});
+    clearSessionCookie(res, 'guardian');
+    res.status(200).json({ status: true, data });
+}

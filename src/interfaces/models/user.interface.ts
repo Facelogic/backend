@@ -8,6 +8,7 @@ import type { FaceParametersInstance } from './face-parameters.interface.ts';
 import type { GuardianInstance } from './guardian.interface.ts';
 import type { InvitationInstance } from './invitation.interface.ts';
 import type { MediaInstance } from './media.interface.ts';
+import type { PasswordResetInstance } from './password-reset.interface.ts';
 import type { PickupInstance } from './pickup.interface.ts';
 import type { ReportDownloadInstance } from './report-download.interface.ts';
 import type { RoleInstance } from './role.interface.ts';
@@ -51,6 +52,7 @@ export interface UserInstance extends Model<UserAttributes, UserCreationAttribut
   recordedTimeEntries?: NonAttribute<TimeEntryInstance[]>;
   recordedPickups?: NonAttribute<PickupInstance[]>;
   resolvedAlerts?: NonAttribute<AlertInstance[]>;
+  passwordResets?: NonAttribute<PasswordResetInstance[]>;
   createdFaceParameters?: NonAttribute<FaceParametersInstance[]>;
   reportDownloads?: NonAttribute<ReportDownloadInstance[]>;
   auditLogs?: NonAttribute<AuditLogInstance[]>;

@@ -8,6 +8,8 @@ import type { LearnedFaceTemplateInstance } from './learned-face-template.interf
 import type { NotificationInstance } from './notification.interface.ts';
 import type { PickupInstance } from './pickup.interface.ts';
 import type { PickupCodeInstance } from './pickup-code.interface.ts';
+import type { PickupReviewInstance } from './pickup-review.interface.ts';
+import type { PushSubscriptionInstance } from './push-subscription.interface.ts';
 import type { SchoolInstance } from './school.interface.ts';
 import type { UserInstance } from './user.interface.ts';
 
@@ -44,4 +46,6 @@ export interface GuardianInstance extends Model<GuardianAttributes, GuardianCrea
   pickups?: NonAttribute<PickupInstance[]>;
   notifications?: NonAttribute<NotificationInstance[]>;
   requestedPickupCodes?: NonAttribute<PickupCodeInstance[]>;
+  pushSubscriptions?: NonAttribute<PushSubscriptionInstance[]>;
+  pickupReviews?: NonAttribute<PickupReviewInstance[]>;
 }

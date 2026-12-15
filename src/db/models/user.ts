@@ -41,6 +41,7 @@ export default function defineUser(sequelize: Sequelize) {
       User.hasMany(models.TimeEntry, { foreignKey: 'recordedById', as: 'recordedTimeEntries' });
       User.hasMany(models.Pickup, { foreignKey: 'recordedById', as: 'recordedPickups' });
       User.hasMany(models.Alert, { foreignKey: 'resolvedById', as: 'resolvedAlerts' });
+      User.hasMany(models.PasswordReset, { foreignKey: 'userId', as: 'passwordResets' });
       User.hasMany(models.FaceParameters, { foreignKey: 'createdById', as: 'createdFaceParameters' });
       User.hasMany(models.ReportDownload, { foreignKey: 'userId', as: 'reportDownloads' });
       User.hasMany(models.AuditLog, { foreignKey: 'userId', as: 'auditLogs' });

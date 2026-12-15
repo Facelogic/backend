@@ -11,6 +11,7 @@ router.use(authenticate, authorize('SUPERADMIN', 'APP_ADMIN'));
 router.get('/', controller.list);
 router.get('/export', controller.exportAll); // before '/:id'
 router.get('/:id', controller.get);
+router.post('/bulk', controller.bulkCreate); // import from plantilla-alumnos.xlsx
 router.post('/', controller.create);
 router.put('/:id', controller.update);
 router.delete('/:id', controller.remove);

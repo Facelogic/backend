@@ -4,29 +4,35 @@ import {
     Arrival,
     Authorization,
     Classroom,
+    DocumentType,
     FaceEnrollment,
     Guardian,
     Notification,
     Pickup,
     PickupCode,
+    PickupReview,
     Schedule,
     School,
     SchoolSettings,
+    sequelize,
     Station,
     Student,
 } from "../../db/models/index.ts";
-import type { ValidationMethod } from "../../db/models/enums.ts";
+import { CodeStatus, type ValidationMethod } from "../../db/models/enums.ts";
 import { checkGuardianDocument, normalizeDocument, parseRequiredText } from "../../helper/guardian.helper.ts";
 import { insertPickupCode } from "../../helper/pickup-code.helper.ts";
 import type { AuthorizationInstance } from "../../interfaces/models/authorization.interface.ts";
 import type { GuardianInstance } from "../../interfaces/models/guardian.interface.ts";
+import type { PickupCodeInstance } from "../../interfaces/models/pickup-code.interface.ts";
 import type { PickupInstance } from "../../interfaces/models/pickup.interface.ts";
 import type { StudentInstance } from "../../interfaces/models/student.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import type { EnrollmentInput } from "../../interfaces/enrollment.interface.ts";
 import type {
     PickupCodeCreated,
+    PickupCodeItem,
     PickupCodeRequest,
+    PickupRecognition,
     PickupRectifyInput,
     PickupValidation,
     StudentStatus,
@@ -44,20 +50,24 @@ import { appliesOn } from "../schedule/schedule.service.ts";
 // What the logged-in guardian (parents' web) can do about one of its students:
 //   - see its status today (entry/exit time, who can pick it up, in school / to pick up / picked up) and the detail of
 //     its pickup; confirm or dispute who picked it up (a dispute raises an alert for the school);
-//   - create a temporary pickup code for someone else when none of the authorized adults can go;
+//   - create a temporary pickup code for someone else when none of the authorized adults can go, list and revoke them;
 //   - save its own face enrollment, and that of the authorized adults it added.
 
 // ---- Access
 
-interface Link {
+export interface Link {
     guardian: GuardianInstance;
     authorization: AuthorizationInstance;
     student: StudentInstance;
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Codes listed by GET /pickup-codes.
+const CODE_HISTORY_DAYS = 30;
+
 const isCurrent = (validUntil: string | null, today: string) => validUntil === null || validUntil >= today;
 
-async function findOwnGuardian(user?: UserInstance): Promise<GuardianInstance> {
+export async function findOwnGuardian(user?: UserInstance): Promise<GuardianInstance> {
     if (!user) throw new HttpError(401, 'No autenticado');
     const guardian = await Guardian.findOne({ where: { userId: user.id } });
     if (!guardian) throw new HttpError(404, 'La cuenta no está vinculada a un tutor');
@@ -65,7 +75,7 @@ async function findOwnGuardian(user?: UserInstance): Promise<GuardianInstance> {
 }
 
 // The guardian's current link with an active student (with its classroom), or 404. With tutorOnly, it must be its tutor.
-async function findLink(studentId: string, user: UserInstance | undefined, { tutorOnly }: { tutorOnly: boolean }): Promise<Link> {
+export async function findLink(studentId: string, user: UserInstance | undefined, { tutorOnly }: { tutorOnly: boolean }): Promise<Link> {
     const guardian = await findOwnGuardian(user);
     const authorization = isUuid(studentId)
         ? await Authorization.findOne({
@@ -85,7 +95,7 @@ async function findLink(studentId: string, user: UserInstance | undefined, { tut
     return { guardian, authorization, student: authorization.student };
 }
 
-const studentData = (student: StudentInstance) => ({
+export const studentData = (student: StudentInstance) => ({
     id: student.id,
     firstName: student.firstName,
     lastName: student.lastName,
@@ -104,7 +114,7 @@ const STATUS_LABELS: Record<StudentStatusKind, string> = {
 
 // Entry (earliest startTime) and exit (latest endTime) of the active schedules of the student's classroom that apply
 // today, as "HH:mm"; null when it has no classes today.
-async function scheduleToday(student: StudentInstance, today: string): Promise<{ entryTime: string; exitTime: string } | null> {
+export async function scheduleToday(student: StudentInstance, today: string): Promise<{ entryTime: string; exitTime: string } | null> {
     if (!student.classroomId) return null;
     const classroom = await Classroom.findByPk(student.classroomId, {
         attributes: ['id'],
@@ -131,7 +141,7 @@ function pickupToday(studentId: string, dayStart: Date): Promise<PickupInstance 
 }
 
 // Relationship with the student of the guardian who picked it up (from its authorization, even if revoked since).
-async function relationshipOf(pickup: PickupInstance): Promise<string | null> {
+export async function relationshipOf(pickup: PickupInstance): Promise<string | null> {
     if (!pickup.guardianId) return null;
     const authorization = await Authorization.findOne({
         where: { studentId: pickup.studentId, guardianId: pickup.guardianId },
@@ -143,18 +153,45 @@ async function relationshipOf(pickup: PickupInstance): Promise<string | null> {
 
 // Same rules as the EXIT notices: the school shows photos and, if a registered guardian picked the student up, it
 // authorized its photo to be shown to the other guardians (always shown to that guardian itself).
-async function visiblePhotoUrl(pickup: PickupInstance, viewer: GuardianInstance): Promise<string | null> {
+export async function visiblePhotoUrl(pickup: PickupInstance, viewer: GuardianInstance): Promise<string | null> {
     const settings = await SchoolSettings.findByPk(pickup.schoolId, { attributes: ['notificationShowsPhoto'] });
     if (!(settings?.notificationShowsPhoto ?? true)) return null;
     if (pickup.guardian && pickup.guardianId !== viewer.id && !pickup.guardian.imageUseAuthorized) return null;
     return (await photoUrls([pickup])).get(pickup.id) ?? null;
 }
 
+// The logged-in guardian's answer to "¿lo reconoces?" about a pickup. canAnswer: it is the student's tutor and it
+// can still answer (a dispute only if the school has disputeButtonEnabled; not again while its report is open).
+async function recognitionOf(pickup: PickupInstance, guardian: GuardianInstance, isTutor: boolean): Promise<PickupRecognition> {
+    const [review, settings] = await Promise.all([
+        PickupReview.findOne({
+            where: { pickupId: pickup.id, guardianId: guardian.id },
+            include: [{ model: Alert, as: 'alert', attributes: ['id', 'resolvedAt', 'note'] }],
+        }),
+        SchoolSettings.findByPk(pickup.schoolId, { attributes: ['disputeButtonEnabled'] }),
+    ]);
+    const disputeOpen = Boolean(review && !review.authorized && review.alert && !review.alert.resolvedAt);
+    return {
+        answer: review ? (review.authorized ? 'CONFIRMED' : 'DISPUTED') : null,
+        recognized: review ? review.authorized : null,
+        note: review?.note ?? null,
+        answeredAt: review ? review.updatedAt.toISOString() : null,
+        alert: review?.alert ? {
+            id: review.alert.id,
+            status: review.alert.resolvedAt ? 'RESOLVED' : 'OPEN',
+            resolvedAt: review.alert.resolvedAt ? review.alert.resolvedAt.toISOString() : null,
+            schoolNote: review.alert.note,
+        } : null,
+        canAnswer: isTutor && pickup.status !== 'DENIED' && !disputeOpen,
+        canDispute: isTutor && pickup.status !== 'DENIED' && !disputeOpen && (settings?.disputeButtonEnabled ?? true),
+    };
+}
+
 // GET /api/guardian-portal/students/:studentId/status (any guardian currently linked to the student).
 // PICKED_UP once picked up today; otherwise, on a day with classes, IN_SCHOOL from the entry time (or its arrival, if
 // earlier) until the exit time and PENDING_PICKUP after it; OUT_OF_SCHEDULE before the entry time or without classes.
 export async function getStatus(studentId: string, user?: UserInstance): Promise<StudentStatus> {
-    const { guardian, student } = await findLink(studentId, user, { tutorOnly: false });
+    const { guardian, authorization, student } = await findLink(studentId, user, { tutorOnly: false });
     const now = new Date();
     const today = limaIsoDate(now);
     const dayStart = limaDayStart(today)!;
@@ -212,13 +249,14 @@ export async function getStatus(studentId: string, user?: UserInstance): Promise
             occurredAt: pickup.occurredAt.toISOString(),
             time: limaTime(pickup.occurredAt),
             photoUrl: await visiblePhotoUrl(pickup, guardian),
+            recognition: await recognitionOf(pickup, guardian, authorization.isPrimaryGuardian),
         } : null,
     };
 }
 
 // How the pickup was validated: at a station by face recognition, with a temporary code, or by the door staff
 // (ID document, manual, or the student left alone).
-function validationOf(method: ValidationMethod): { validation: PickupValidation; validationLabel: string } {
+export function validationOf(method: ValidationMethod): { validation: PickupValidation; validationLabel: string } {
     if (method === 'FACE') return { validation: 'STATION', validationLabel: 'En estación' };
     if (method === 'CODE') return { validation: 'CODE', validationLabel: 'Por código' };
     return { validation: 'MANUAL', validationLabel: 'Manual' };
@@ -226,7 +264,7 @@ function validationOf(method: ValidationMethod): { validation: PickupValidation;
 
 // GET /api/guardian-portal/students/:studentId/status/detail: detail of today's pickup, or 404 if not picked up yet.
 export async function getStatusDetail(studentId: string, user?: UserInstance): Promise<StudentStatusDetail> {
-    const { student } = await findLink(studentId, user, { tutorOnly: false });
+    const { guardian, authorization, student } = await findLink(studentId, user, { tutorOnly: false });
     const pickup = await pickupToday(student.id, limaDayStart(limaIsoDate(new Date()))!);
     if (!pickup) throw new HttpError(404, 'El alumno aún no ha sido recogido hoy');
 
@@ -243,14 +281,17 @@ export async function getStatusDetail(studentId: string, user?: UserInstance): P
         ...validationOf(pickup.method),
         station: pickup.station ? { id: pickup.station.id, name: pickup.station.name, code: pickup.station.code } : null,
         school: pickup.school?.name ?? '',
+        recognition: await recognitionOf(pickup, guardian, authorization.isPrimaryGuardian),
     };
 }
 
 // ---- Rectification
 
-// POST /api/guardian-portal/students/:studentId/pickups/:pickupId/rectify (tutor only). authorized = true confirms
-// who picked the student up; false disputes it: a GUARDIAN_DISPUTED alert is raised for the school, linked to the
-// pickup (and so to its photo). Either way the answer is saved in the guardian's EXIT notice of that pickup, if any.
+// POST /api/guardian-portal/students/:studentId/pickups/:pickupId/rectify (tutor only): the answer to "¿lo reconoces?".
+// authorized = true confirms who picked the student up; false disputes it: a GUARDIAN_DISPUTED alert is raised for the
+// school, linked to the pickup (and so to its photo). The answer is saved in "PickupReview" (one per guardian and
+// pickup, returned by /status and /status/detail; it can be changed while no report of it is open) and in the
+// guardian's EXIT notice of that pickup, if any.
 export async function rectifyPickup(studentId: string, pickupId: string, input: PickupRectifyInput, user?: UserInstance) {
     const { guardian, student } = await findLink(studentId, user, { tutorOnly: true });
     if (input.authorized === undefined) throw new HttpError(400, 'authorized es obligatorio');
@@ -265,26 +306,47 @@ export async function rectifyPickup(studentId: string, pickupId: string, input: 
     const settings = await SchoolSettings.findByPk(pickup.schoolId, { attributes: ['disputeButtonEnabled'] });
     if (!authorized && !(settings?.disputeButtonEnabled ?? true)) throw new HttpError(403, 'El colegio no permite reportar recojos');
 
-    let alertId: string | null = null;
-    if (!authorized) {
-        const open = await Alert.findOne({ where: { pickupId: pickup.id, type: 'GUARDIAN_DISPUTED', resolvedAt: null }, attributes: ['id'] });
-        if (open) throw new HttpError(409, 'Ya se reportó este recojo al colegio');
-        const detail = `${guardian.name} reporta que ${pickup.pickedUpBy} no está autorizado a recoger a ` +
-            `${student.firstName} ${student.lastName} (recojo ${pickup.code})${note ? `: ${note}` : ''}`;
-        const alert = await Alert.create({
-            schoolId: pickup.schoolId,
-            type: 'GUARDIAN_DISPUTED',
-            studentId: student.id,
-            pickupId: pickup.id,
-            detail: detail.slice(0, 300),
+    const respondedAt = new Date();
+    const alertId = await sequelize.transaction(async (transaction) => {
+        const open = await Alert.findOne({
+            where: { pickupId: pickup.id, type: 'GUARDIAN_DISPUTED', resolvedAt: null },
+            attributes: ['id'],
+            transaction,
+            lock: transaction.LOCK.UPDATE,
         });
-        alertId = alert.id;
-    }
+        if (open) throw new HttpError(409, 'Ya se reportó este recojo al colegio');
 
-    await Notification.update(
-        { response: authorized ? 'CONFIRMED' : 'DISPUTED', respondedAt: new Date() },
-        { where: { pickupId: pickup.id, guardianId: guardian.id, type: 'EXIT' } },
-    );
+        let alertId: string | null = null;
+        if (!authorized) {
+            const detail = `${guardian.name} reporta que ${pickup.pickedUpBy} no está autorizado a recoger a ` +
+                `${student.firstName} ${student.lastName} (recojo ${pickup.code})${note ? `: ${note}` : ''}`;
+            const alert = await Alert.create({
+                schoolId: pickup.schoolId,
+                type: 'GUARDIAN_DISPUTED',
+                studentId: student.id,
+                pickupId: pickup.id,
+                detail: detail.slice(0, 300),
+            }, { transaction });
+            alertId = alert.id;
+        }
+
+        const [review] = await PickupReview.findOrCreate({
+            where: { pickupId: pickup.id, guardianId: guardian.id },
+            defaults: { pickupId: pickup.id, guardianId: guardian.id, authorized, note, alertId },
+            transaction,
+        });
+        await review.update({ authorized, note, alertId }, { transaction });
+        // Answering also means the notice was read.
+        await Notification.update(
+            { openedAt: respondedAt },
+            { where: { pickupId: pickup.id, guardianId: guardian.id, type: 'EXIT', openedAt: null }, transaction },
+        );
+        await Notification.update(
+            { response: authorized ? 'CONFIRMED' : 'DISPUTED', respondedAt },
+            { where: { pickupId: pickup.id, guardianId: guardian.id, type: 'EXIT' }, transaction },
+        );
+        return alertId;
+    });
     return { pickupId: pickup.id, authorized, alertId };
 }
 
@@ -323,6 +385,83 @@ export async function createPickupCode(studentId: string, input: PickupCodeReque
         recipientDocument,
     });
     return { id: pickupCode.id, code, recipientName, recipientDocument, expiresAt: pickupCode.expiresAt.toISOString() };
+}
+
+// A VALID code past its expiresAt is shown as EXPIRED (the row is only updated when someone tries to use it).
+const codeStatus = (pickupCode: PickupCodeInstance, now: Date) =>
+    pickupCode.status === 'VALID' && pickupCode.expiresAt <= now ? 'EXPIRED' : pickupCode.status;
+
+// Tutors can revoke any code of the student; any other guardian only the ones it created.
+const canRevoke = (pickupCode: PickupCodeInstance, link: Link, now: Date) =>
+    codeStatus(pickupCode, now) === 'VALID' && (link.authorization.isPrimaryGuardian || pickupCode.requestedById === link.guardian.id);
+
+function toCodeItem(pickupCode: PickupCodeInstance, link: Link, now: Date): PickupCodeItem {
+    return {
+        id: pickupCode.id,
+        recipientName: pickupCode.recipientName,
+        recipientDocumentTypeId: pickupCode.recipientDocumentTypeId,
+        recipientDocumentType: pickupCode.recipientDocumentType?.name ?? null,
+        recipientDocument: pickupCode.recipientDocument,
+        requestedBy: pickupCode.requestedBy ? { guardianId: pickupCode.requestedBy.id, name: pickupCode.requestedBy.name } : null,
+        createdByMe: pickupCode.requestedById === link.guardian.id,
+        createdAt: pickupCode.createdAt.toISOString(),
+        expiresAt: pickupCode.expiresAt.toISOString(),
+        status: codeStatus(pickupCode, now),
+        usedAt: pickupCode.usedAt ? pickupCode.usedAt.toISOString() : null,
+        pickupId: pickupCode.pickup?.id ?? null,
+        canRevoke: canRevoke(pickupCode, link, now),
+    };
+}
+
+const CODE_INCLUDE = [
+    { model: DocumentType, as: 'recipientDocumentType', attributes: ['name'] },
+    { model: Guardian, as: 'requestedBy', attributes: ['id', 'name'] },
+    { model: Pickup, as: 'pickup', attributes: ['id'] },
+];
+
+// GET /api/guardian-portal/students/:studentId/pickup-codes?status=VALID. Temporary codes of the student, newest first
+// (the last 30 days). The code itself isn't returned: only its hash is stored (it was shown once, when created).
+export async function listPickupCodes(studentId: string, filters: { status?: unknown }, user?: UserInstance): Promise<PickupCodeItem[]> {
+    const link = await findLink(studentId, user, { tutorOnly: false });
+    const status = String(filters.status ?? '').trim().toUpperCase();
+    if (status && !(CodeStatus as readonly string[]).includes(status)) {
+        throw new HttpError(400, `status debe ser uno de ${CodeStatus.join(', ')}`);
+    }
+    const now = new Date();
+    const codes = await PickupCode.findAll({
+        where: { studentId: link.student.id, createdAt: { [Op.gte]: new Date(now.getTime() - CODE_HISTORY_DAYS * DAY_MS) } },
+        include: CODE_INCLUDE,
+        order: [['createdAt', 'DESC']],
+    });
+    return codes
+        .map((pickupCode) => toCodeItem(pickupCode, link, now))
+        .filter((item) => !status || item.status === status);
+}
+
+// DELETE /api/guardian-portal/students/:studentId/pickup-codes/:codeId. Revokes a code that is still valid: it stops
+// working at the door (REVOKED). It no longer counts for codesPerStudentPerDay.
+export async function revokePickupCode(studentId: string, codeId: string, user?: UserInstance): Promise<PickupCodeItem> {
+    const link = await findLink(studentId, user, { tutorOnly: false });
+    const pickupCode = isUuid(codeId)
+        ? await PickupCode.findOne({ where: { id: codeId, studentId: link.student.id }, include: CODE_INCLUDE })
+        : null;
+    if (!pickupCode) throw new HttpError(404, 'Código de recojo no encontrado');
+    const now = new Date();
+    const current = codeStatus(pickupCode, now);
+    if (current !== 'VALID') {
+        const reasons: Record<string, string> = { USED: 'ya fue utilizado', EXPIRED: 'ya venció', REVOKED: 'ya fue anulado' };
+        throw new HttpError(409, `El código ${reasons[current] ?? 'no está vigente'}`);
+    }
+    if (!canRevoke(pickupCode, link, now)) throw new HttpError(403, 'Solo puedes anular los códigos que generaste');
+
+    // Guarded so it can't revoke a code used at the door in the meantime.
+    const [revoked] = await PickupCode.update(
+        { status: 'REVOKED' },
+        { where: { id: pickupCode.id, status: 'VALID', expiresAt: { [Op.gt]: now } } },
+    );
+    if (!revoked) throw new HttpError(409, 'El código ya no está vigente');
+    await pickupCode.reload({ include: CODE_INCLUDE });
+    return toCodeItem(pickupCode, link, now);
 }
 
 // ---- Face enrollment

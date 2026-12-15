@@ -27,6 +27,7 @@ export default function defineAlert(sequelize: Sequelize) {
       Alert.belongsTo(models.Student, { foreignKey: 'studentId', as: 'student' });
       Alert.belongsTo(models.Pickup, { foreignKey: 'pickupId', as: 'pickup' });
       Alert.belongsTo(models.User, { foreignKey: 'resolvedById', as: 'resolvedBy' });
+      Alert.hasMany(models.PickupReview, { foreignKey: 'alertId', as: 'pickupReviews' });
     },
   });
 }

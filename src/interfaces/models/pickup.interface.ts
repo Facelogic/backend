@@ -7,6 +7,7 @@ import type { LearnedFaceTemplateInstance } from './learned-face-template.interf
 import type { NotificationInstance } from './notification.interface.ts';
 import type { PickupCodeInstance } from './pickup-code.interface.ts';
 import type { PickupPhotoInstance } from './pickup-photo.interface.ts';
+import type { PickupReviewInstance } from './pickup-review.interface.ts';
 import type { SchoolInstance } from './school.interface.ts';
 import type { StationInstance } from './station.interface.ts';
 import type { StudentInstance } from './student.interface.ts';
@@ -45,4 +46,5 @@ export interface PickupInstance extends Model<PickupAttributes, PickupCreationAt
   photos?: NonAttribute<PickupPhotoInstance[]>;
   notifications?: NonAttribute<NotificationInstance[]>;
   alerts?: NonAttribute<AlertInstance[]>;
+  pickupReviews?: NonAttribute<PickupReviewInstance[]>;
 }

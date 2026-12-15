@@ -30,6 +30,9 @@ const ok = (description: string, data: object) => ({
   content: { 'application/json': { schema: envelope(data) } },
 });
 const okId = (description: string) => ok(description, { type: 'string', format: 'uuid' });
+// Paginated lists of the parents' web: `{ status: true, data: { items: [...], pagination: {...} } }`.
+const okItems = (description: string, item: object, extra: Record<string, object> = {}) =>
+  ok(description, { type: 'object', properties: { items: { type: 'array', items: item }, pagination: ref('Pagination'), ...extra } });
 
 const idParam = {
   name: 'id',
@@ -924,7 +927,17 @@ const openapi = {
           documentTypeId: { type: 'string', format: 'uuid' },
           documentType: nullableString({ example: 'DNI' }),
           document: { type: 'string', example: '45678912' },
-          school: { type: 'object', nullable: true, properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' } } },
+          school: {
+            type: 'object',
+            nullable: true,
+            description: 'Colegio del tutor, con su teléfono para contactarlo',
+            properties: {
+              id: { type: 'string', format: 'uuid' },
+              name: { type: 'string', example: 'Colegio San Martín' },
+              phone: nullableString({ example: '014567890' }),
+              address: nullableString({ example: 'Av. Los Olivos 123' }),
+            },
+          },
           receivesPhotos: { type: 'boolean' },
           biometricConsent: { type: 'boolean', description: 'Autorizo el registro y uso de mi rostro (dato biométrico) para el recojo de mis hijos' },
           biometricConsentAt: nullableString({ format: 'date-time', description: 'Fecha de esa autorización' }),
@@ -991,8 +1004,32 @@ const openapi = {
                   'URL temporal de la foto del recojo. null si no hay foto, venció, el colegio no muestra fotos, o quien recogió es un ' +
                   'tutor que no autorizó que su foto aparezca para los otros tutores.',
               }),
+              recognition: ref('PickupRecognition'),
             },
           },
+        },
+      },
+      PickupRecognition: {
+        type: 'object',
+        description: 'Respuesta del tutor autenticado a "¿lo reconoces?" sobre el recojo (POST .../pickups/{pickupId}/rectify)',
+        properties: {
+          answer: { type: 'string', enum: ['CONFIRMED', 'DISPUTED'], nullable: true, description: 'null: aún no responde' },
+          recognized: { type: 'boolean', nullable: true, description: 'true = lo reconoce (CONFIRMED), false = no (DISPUTED), null = sin respuesta' },
+          note: nullableString({ example: 'No conozco a esta persona' }),
+          answeredAt: nullableString({ format: 'date-time' }),
+          alert: {
+            type: 'object',
+            nullable: true,
+            description: 'Reporte enviado al colegio al responder que no lo reconoce',
+            properties: {
+              id: { type: 'string', format: 'uuid' },
+              status: { type: 'string', enum: ['OPEN', 'RESOLVED'] },
+              resolvedAt: nullableString({ format: 'date-time' }),
+              schoolNote: nullableString({ description: 'Nota del colegio al resolverlo' }),
+            },
+          },
+          canAnswer: { type: 'boolean', description: 'Es tutor del alumno y no hay un reporte abierto de este recojo' },
+          canDispute: { type: 'boolean', description: 'canAnswer y el colegio permite reportar recojos (disputeButtonEnabled)' },
         },
       },
       StudentStatusDetail: {
@@ -1019,6 +1056,205 @@ const openapi = {
             properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string', example: 'Puerta principal' }, code: { type: 'string', example: 'EST-01' } },
           },
           school: { type: 'string', example: 'Colegio San Martín' },
+          recognition: ref('PickupRecognition'),
+        },
+      },
+      PickupCodeItem: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          recipientName: { type: 'string', example: 'Rosa Quispe Huamán' },
+          recipientDocumentTypeId: { type: 'string', format: 'uuid' },
+          recipientDocumentType: nullableString({ example: 'DNI' }),
+          recipientDocument: { type: 'string', example: '43218765' },
+          requestedBy: { type: 'object', nullable: true, properties: { guardianId: { type: 'string', format: 'uuid' }, name: { type: 'string' } } },
+          createdByMe: { type: 'boolean' },
+          createdAt: { type: 'string', format: 'date-time' },
+          expiresAt: { type: 'string', format: 'date-time' },
+          status: { type: 'string', enum: ['VALID', 'USED', 'EXPIRED', 'REVOKED'], description: 'Un código VALID ya vencido se devuelve como EXPIRED' },
+          usedAt: nullableString({ format: 'date-time' }),
+          pickupId: nullableString({ format: 'uuid', description: 'Recojo registrado con el código' }),
+          canRevoke: { type: 'boolean', description: 'Vigente y el usuario es tutor o lo generó' },
+        },
+      },
+      GuardianMessage: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          type: { type: 'string', enum: ['ARRIVAL', 'EXIT', 'UNAUTHORIZED_ALERT', 'REMINDER'] },
+          title: { type: 'string', example: 'Salida del colegio' },
+          body: { type: 'string', example: 'Jorge Ramírez Soto recogió a Lucía Torres Ramos a las 13:42. ¿Lo reconoces?' },
+          student: { type: 'object', properties: { id: { type: 'string', format: 'uuid' }, firstName: { type: 'string' }, lastName: { type: 'string' } } },
+          pickupId: nullableString({ format: 'uuid' }),
+          attemptNumber: { type: 'integer', description: 'N.º de recordatorio del día (REMINDER)' },
+          sentAt: { type: 'string', format: 'date-time' },
+          delivered: { type: 'boolean', description: 'Llegó al menos a un dispositivo por Web Push' },
+          channel: nullableString({ example: 'WEB_PUSH' }),
+          undeliveredReason: nullableString({ example: 'Sin notificaciones activadas en la app' }),
+          withPhoto: { type: 'boolean' },
+          read: { type: 'boolean' },
+          openedAt: nullableString({ format: 'date-time' }),
+          response: nullableString({ example: 'CONFIRMED' }),
+          respondedAt: nullableString({ format: 'date-time' }),
+        },
+      },
+      PickupHistoryItem: {
+        type: 'object',
+        properties: {
+          pickupId: { type: 'string', format: 'uuid' },
+          code: { type: 'string', example: 'RET-20261211-000042' },
+          date: { type: 'string', format: 'date' },
+          time: { type: 'string', example: '13:42' },
+          occurredAt: { type: 'string', format: 'date-time' },
+          status: { type: 'string', enum: ['AUTHORIZED', 'MANUAL'] },
+          pickedUpBy: { type: 'string' },
+          guardianId: nullableString({ format: 'uuid' }),
+          relationship: nullableString({ example: 'Tío' }),
+          method: ref('ValidationMethod'),
+          validation: { type: 'string', enum: ['STATION', 'CODE', 'MANUAL'] },
+          validationLabel: { type: 'string', example: 'En estación' },
+          station: { type: 'object', nullable: true, properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' }, code: { type: 'string' } } },
+          photoUrl: nullableString({ description: 'Mismas reglas que en /status' }),
+          recognition: {
+            type: 'object',
+            properties: { answer: { type: 'string', enum: ['CONFIRMED', 'DISPUTED'], nullable: true }, answeredAt: nullableString({ format: 'date-time' }) },
+          },
+        },
+      },
+      UnauthorizedAttemptItem: {
+        type: 'object',
+        properties: {
+          pickupId: { type: 'string', format: 'uuid' },
+          code: { type: 'string' },
+          date: { type: 'string', format: 'date' },
+          time: { type: 'string', example: '13:20' },
+          occurredAt: { type: 'string', format: 'date-time' },
+          attemptedBy: { type: 'string', example: 'Persona desconocida' },
+          guardianId: nullableString({ format: 'uuid' }),
+          method: ref('ValidationMethod'),
+          validationLabel: { type: 'string' },
+          reason: nullableString({ description: 'Motivo registrado por la puerta' }),
+          station: { type: 'object', nullable: true, properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' }, code: { type: 'string' } } },
+          photoUrl: nullableString(),
+        },
+      },
+      ReminderDay: {
+        type: 'object',
+        properties: {
+          student: ref('PortalStudent'),
+          date: { type: 'string', format: 'date' },
+          settings: {
+            type: 'object',
+            properties: {
+              enabled: { type: 'boolean' },
+              pickupWindowMinutes: { type: 'integer', example: 30 },
+              firstAfterMinutes: { type: 'integer', example: 30, description: 'Minutos tras cerrar la ventana de recojo' },
+              intervalMinutes: { type: 'integer', example: 30 },
+              total: { type: 'integer', example: 3, description: 'Recordatorios por día como máximo' },
+            },
+          },
+          exitTime: nullableString({ example: '13:00', description: 'Solo para hoy' }),
+          firstReminderTime: nullableString({ example: '14:00', description: 'Hora del primer recordatorio de hoy, si aplica' }),
+          items: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                attemptNumber: { type: 'integer', example: 1 },
+                total: { type: 'integer', example: 3 },
+                sentAt: { type: 'string', format: 'date-time' },
+                time: { type: 'string', example: '14:00' },
+                receivedByMe: { type: 'boolean' },
+                notificationId: nullableString({ format: 'uuid' }),
+                delivered: { type: 'boolean', nullable: true },
+                read: { type: 'boolean', nullable: true },
+              },
+            },
+          },
+        },
+      },
+      PushSubscriptionRequest: {
+        type: 'object',
+        required: ['endpoint', 'keys'],
+        description: 'Lo que devuelve `PushSubscription.toJSON()` en el navegador',
+        properties: {
+          endpoint: { type: 'string', format: 'uri', example: 'https://fcm.googleapis.com/fcm/send/abc123' },
+          keys: { type: 'object', required: ['p256dh', 'auth'], properties: { p256dh: { type: 'string' }, auth: { type: 'string' } } },
+          userAgent: { type: 'string', description: 'Opcional; por defecto el User-Agent de la petición' },
+        },
+      },
+      PasswordResetRequest: {
+        type: 'object',
+        required: ['token', 'password'],
+        properties: {
+          token: { type: 'string', description: 'El del enlace del correo (#token=...)' },
+          password: { type: 'string', minLength: 8 },
+          confirmPassword: { type: 'string' },
+        },
+      },
+      BulkImportError: {
+        type: 'object',
+        description: 'Respuesta 400 de una importación: no se creó ninguna fila',
+        properties: {
+          error: { type: 'string', example: '2 filas con errores; no se importó ninguna' },
+          errors: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                row: { type: 'integer', example: 3, description: 'Fila de la hoja (`row` enviado, o posición + 2)' },
+                message: { type: 'string', example: 'Aula "1 B PRIMARIA" no encontrada en el colegio' },
+              },
+            },
+          },
+        },
+      },
+      StudentBulkRow: {
+        type: 'object',
+        description: 'Una fila de plantilla-alumnos.xlsx con sus columnas mapeadas; los valores van tal como están en la hoja',
+        properties: {
+          row: { type: 'integer', example: 2, description: 'Número de fila en la hoja (opcional, para los mensajes de error)' },
+          firstName: { type: 'string', example: 'Lucía', description: 'Nombres' },
+          lastName: { type: 'string', example: 'Ramírez Torres', description: 'Apellidos' },
+          classroom: { type: 'string', example: '1 B PRIMARIA', description: 'Aula: su nombre (sin importar mayúsculas, tildes ni espacios). O `classroomId`' },
+          classroomId: { type: 'string', format: 'uuid' },
+          birthDate: { type: 'string', example: '15/04/2018', description: 'Fecha de nacimiento: dd/mm/aaaa, aaaa-mm-dd o el número de serie de Excel' },
+          address: { type: 'string', example: 'Av. Los Olivos, San Martín de Porres', description: 'Dirección' },
+          documentType: { type: 'string', example: 'DNI', description: 'Tipo de documento por nombre (o `documentTypeId`). Vacío con documento: DNI' },
+          documentTypeId: { type: 'string', format: 'uuid' },
+          document: { type: 'string', example: '71234567', description: 'Documento (opcional)' },
+          canLeaveAlone: { type: 'string', example: 'No', description: 'Sale solo: Sí / No (vacío: No). También true / false' },
+        },
+      },
+      StudentBulkRequest: {
+        type: 'object',
+        required: ['rows'],
+        properties: {
+          schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN' },
+          dryRun: { type: 'boolean', default: false, description: 'Solo valida, no crea' },
+          rows: { type: 'array', items: ref('StudentBulkRow') },
+        },
+      },
+      ScheduleBulkRow: {
+        type: 'object',
+        description: 'Una fila de plantilla-horarios.xlsx con sus columnas mapeadas; los valores van tal como están en la hoja',
+        properties: {
+          row: { type: 'integer', example: 2 },
+          level: { type: 'string', example: 'Primaria', description: 'Nivel: Inicial, Primaria, Secundaria o Todos' },
+          startTime: { type: 'string', example: '07:45', description: 'Entrada' },
+          endTime: { type: 'string', example: '13:00', description: 'Salida' },
+          days: { type: 'string', example: 'Lunes a viernes', description: 'Días: "Lunes a viernes", "Lu, Mi, Vi", "Sábado", "Todos"... Vacío: lunes a viernes' },
+          startDate: { type: 'string', example: '19/12/2026', description: 'Desde (solo horario temporal). Vacío: permanente' },
+          endDate: { type: 'string', example: '19/12/2026', description: 'Hasta. Vacío: solo el día de Desde' },
+        },
+      },
+      ScheduleBulkRequest: {
+        type: 'object',
+        required: ['rows'],
+        properties: {
+          schoolId: { type: 'string', format: 'uuid', description: 'Solo SUPERADMIN' },
+          dryRun: { type: 'boolean', default: false },
+          rows: { type: 'array', items: ref('ScheduleBulkRow') },
         },
       },
       PickupRectifyRequest: {
@@ -3123,6 +3359,40 @@ const openapi = {
     },
 
     // ---- Students
+    '/api/students/bulk': {
+      post: {
+        tags: ['Students'],
+        summary: 'Importar alumnos desde plantilla-alumnos.xlsx (SUPERADMIN / APP_ADMIN)',
+        description:
+          'El front lee el archivo y envía cada fila con sus columnas mapeadas y los valores tal como están en la hoja. ' +
+          'Todos o ninguno: se validan todas las filas (también documentos repetidos en el archivo o ya registrados en el colegio, ' +
+          'y la capacidad de las aulas) y, si alguna falla, responde 400 con `errors: [{ row, message }]` sin crear ninguno. ' +
+          'Con `dryRun` solo valida (200). APP_ADMIN importa siempre en su colegio. También acepta el arreglo de filas directamente.',
+        security: bearer,
+        parameters: [query('dryRun', { type: 'boolean' }, 'Solo validar (también en el body)')],
+        requestBody: {
+          required: true,
+          content: {
+            'application/json': {
+              schema: ref('StudentBulkRequest'),
+              example: {
+                rows: [
+                  { row: 2, firstName: 'Lucía', lastName: 'Ramírez Torres', classroom: '1 B PRIMARIA', birthDate: '15/04/2018', address: 'Av. Los Olivos, San Martín de Porres', documentType: 'DNI', document: '71234567', canLeaveAlone: 'No' },
+                  { row: 3, firstName: 'Mateo', lastName: 'Quispe Soto', classroom: '1 secundaria', birthDate: '02/09/2017', address: 'Jr. Las Flores, Los Olivos', canLeaveAlone: 'No' },
+                ],
+              },
+            },
+          },
+        },
+        responses: {
+          200: ok('Validación (dryRun)', { type: 'object', properties: { dryRun: { type: 'boolean', example: true }, valid: { type: 'integer' }, created: { type: 'integer', example: 0 }, ids: { type: 'array', items: { type: 'string' } } } }),
+          201: ok('Alumnos creados', { type: 'object', properties: { dryRun: { type: 'boolean', example: false }, valid: { type: 'integer' }, created: { type: 'integer' }, ids: { type: 'array', items: { type: 'string', format: 'uuid' } } } }),
+          400: { description: 'Filas con errores; no se crea ninguno', content: json('BulkImportError') },
+          401: unauthorized,
+          403: forbidden,
+        },
+      },
+    },
     '/api/students': {
       get: {
         tags: ['Students'],
@@ -3446,6 +3716,24 @@ const openapi = {
         },
       },
     },
+    '/api/guardian-portal/face-parameters': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Parámetros de reconocimiento facial (última versión)',
+        description: 'Para calcular los descriptores al registrar un rostro desde la app. Mismos datos que GET /api/face-parameters (que también acepta esta sesión).',
+        security: guardianBearer,
+        responses: { 200: ok('Última versión', ref('FaceParameters')), 401: unauthorized, 404: errorResponse('No hay parámetros registrados') },
+      },
+    },
+    '/api/guardian-portal/face-parameters/{version}': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Parámetros de reconocimiento facial de una versión',
+        security: guardianBearer,
+        parameters: [versionParam],
+        responses: { 200: ok('Versión', ref('FaceParameters')), 400: errorResponse('Versión inválida'), 401: unauthorized, 404: errorResponse('Versión no encontrada') },
+      },
+    },
     '/api/guardian-portal/me/enrollment': {
       put: {
         tags: ['Guardian Portal'],
@@ -3588,7 +3876,8 @@ const openapi = {
         summary: 'Rectificar un recojo (confirmar o reportar a quien recogió)',
         description:
           'Solo tutores del alumno. authorized = false crea una alerta GUARDIAN_DISPUTED para el colegio con el recojo y su foto ' +
-          '(GET /api/alerts), si el colegio lo permite (disputeButtonEnabled). La respuesta queda también en el aviso de salida del tutor.',
+          '(GET /api/alerts), si el colegio lo permite (disputeButtonEnabled). La respuesta se devuelve en `recognition` de /status, /status/detail ' +
+          'e /history, y queda también en el aviso de salida del tutor. Se puede cambiar mientras no haya un reporte abierto.',
         security: guardianBearer,
         parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }, { name: 'pickupId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
         requestBody: { required: true, content: json('PickupRectifyRequest') },
@@ -3603,6 +3892,22 @@ const openapi = {
       },
     },
     '/api/guardian-portal/students/{studentId}/pickup-codes': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Listar los códigos de recojo del alumno',
+        description: 'Códigos de los últimos 30 días, del más reciente al más antiguo. El código en sí no se devuelve (solo se guarda su hash).',
+        security: guardianBearer,
+        parameters: [
+          { name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          query('status', { type: 'string', enum: ['VALID', 'USED', 'EXPIRED', 'REVOKED'] }, 'Solo los de un estado'),
+        ],
+        responses: {
+          200: ok('Códigos', { type: 'array', items: ref('PickupCodeItem') }),
+          400: errorResponse('status inválido'),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
+        },
+      },
       post: {
         tags: ['Guardian Portal'],
         summary: 'Generar un código de recojo temporal',
@@ -3620,6 +3925,209 @@ const openapi = {
           403: errorResponse('El colegio no usa códigos o solo los tutores pueden generarlos'),
           404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
           409: errorResponse('Se alcanzó el máximo de códigos de hoy para el alumno'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/pickup-codes/{codeId}': {
+      delete: {
+        tags: ['Guardian Portal'],
+        summary: 'Anular un código de recojo',
+        description: 'Solo códigos vigentes. Los tutores pueden anular cualquiera del alumno; los demás, solo los que generaron. Deja de servir en la puerta (REVOKED).',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }, { name: 'codeId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: ok('Código anulado', ref('PickupCodeItem')),
+          401: unauthorized,
+          403: errorResponse('Solo puede anular los códigos que generó'),
+          404: errorResponse('Alumno o código no encontrado'),
+          409: errorResponse('El código ya se usó, venció o fue anulado'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/history': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Historial de recojos del alumno',
+        description: 'Recojos (no incluye los DENIED: ver unauthorized-attempts), del más reciente al más antiguo, con la respuesta del tutor a "¿lo reconoces?".',
+        security: guardianBearer,
+        parameters: [
+          { name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          query('dateFrom', { type: 'string', format: 'date' }, 'Desde (yyyy-mm-dd, Lima, incluido)'),
+          query('dateTo', { type: 'string', format: 'date' }, 'Hasta (yyyy-mm-dd, Lima, incluido)'),
+          ...paginationParams,
+        ],
+        responses: {
+          200: okItems('Página de recojos', ref('PickupHistoryItem')),
+          400: errorResponse('Filtros inválidos'),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/unauthorized-attempts': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Intentos de recojo no autorizados (solo tutores)',
+        description: 'Recojos que el colegio rechazó (status DENIED), del más reciente al más antiguo.',
+        security: guardianBearer,
+        parameters: [
+          { name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          query('dateFrom', { type: 'string', format: 'date' }, 'Desde (yyyy-mm-dd)'),
+          query('dateTo', { type: 'string', format: 'date' }, 'Hasta (yyyy-mm-dd)'),
+          ...paginationParams,
+        ],
+        responses: {
+          200: okItems('Página de intentos', ref('UnauthorizedAttemptItem')),
+          400: errorResponse('Filtros inválidos'),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o el usuario no es su tutor'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/reminders': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Recordatorios de recojo del alumno en un día',
+        description: 'Un elemento por número de recordatorio (lo haya recibido o no el usuario) y la configuración de recordatorios del colegio.',
+        security: guardianBearer,
+        parameters: [
+          { name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          query('date', { type: 'string', format: 'date' }, 'Día (yyyy-mm-dd); por defecto hoy'),
+        ],
+        responses: {
+          200: ok('Recordatorios', ref('ReminderDay')),
+          400: errorResponse('Fecha inválida'),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
+        },
+      },
+    },
+    '/api/guardian-portal/notifications': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Mensajes recibidos',
+        description: 'Avisos de salida, intentos no autorizados y recordatorios del tutor, del más reciente al más antiguo. `unread` cuenta todos los no leídos.',
+        security: guardianBearer,
+        parameters: [
+          query('studentId', { type: 'string', format: 'uuid' }, 'Solo de un alumno'),
+          query('type', { type: 'string', enum: ['ARRIVAL', 'EXIT', 'UNAUTHORIZED_ALERT', 'REMINDER'] }, 'Tipo de mensaje'),
+          query('unread', { type: 'boolean' }, 'true = solo no leídos; false = solo leídos'),
+          ...paginationParams,
+        ],
+        responses: {
+          200: okItems('Página de mensajes', ref('GuardianMessage'), { unread: { type: 'integer', example: 2 } }),
+          400: errorResponse('Filtros inválidos'),
+          401: unauthorized,
+        },
+      },
+    },
+    '/api/guardian-portal/notifications/read-all': {
+      put: {
+        tags: ['Guardian Portal'],
+        summary: 'Marcar todos los mensajes como leídos',
+        security: guardianBearer,
+        requestBody: { required: false, content: { 'application/json': { schema: { type: 'object', properties: { studentId: { type: 'string', format: 'uuid', description: 'Solo los de un alumno' } } } } } },
+        responses: { 200: ok('Mensajes marcados', { type: 'object', properties: { updated: { type: 'integer' } } }), 401: unauthorized },
+      },
+    },
+    '/api/guardian-portal/notifications/{id}/read': {
+      put: {
+        tags: ['Guardian Portal'],
+        summary: 'Marcar un mensaje como leído',
+        security: guardianBearer,
+        parameters: [idParam],
+        responses: { 200: ok('Mensaje', ref('GuardianMessage')), 401: unauthorized, 404: errorResponse('Mensaje no encontrado') },
+      },
+    },
+    '/api/guardian-portal/push/public-key': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Clave pública VAPID para Web Push (público)',
+        description: 'Úsala como `applicationServerKey` en `pushManager.subscribe({ userVisibleOnly: true, applicationServerKey })`. `enabled = false` si el servidor no tiene claves.',
+        responses: {
+          200: ok('Clave', { type: 'object', properties: { enabled: { type: 'boolean' }, publicKey: nullableString() } }),
+        },
+      },
+    },
+    '/api/guardian-portal/push/subscriptions': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Dispositivos con notificaciones activadas',
+        security: guardianBearer,
+        responses: { 200: ok('Suscripciones', { type: 'array', items: { type: 'object', properties: { id: { type: 'string', format: 'uuid' }, endpoint: { type: 'string' }, userAgent: nullableString(), createdAt: { type: 'string', format: 'date-time' }, lastSuccessAt: nullableString({ format: 'date-time' }) } } }), 401: unauthorized },
+      },
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Guardar la suscripción Web Push del dispositivo',
+        description: 'Envía `subscription.toJSON()`. Si el endpoint ya existe se actualiza (y pasa a este tutor). El appStatus del tutor pasa a NOTIFICATIONS_ENABLED.',
+        security: guardianBearer,
+        requestBody: { required: true, content: json('PushSubscriptionRequest') },
+        responses: {
+          201: ok('Suscripción guardada', { type: 'object', properties: { id: { type: 'string', format: 'uuid' }, appStatus: { type: 'string' } } }),
+          400: errorResponse('endpoint o keys inválidos'),
+          401: unauthorized,
+        },
+      },
+      delete: {
+        tags: ['Guardian Portal'],
+        summary: 'Quitar la suscripción Web Push',
+        description: 'Con `endpoint` quita ese dispositivo; sin él, todos los del tutor. Sin suscripciones, el appStatus vuelve a INSTALLED.',
+        security: guardianBearer,
+        requestBody: { required: false, content: { 'application/json': { schema: { type: 'object', properties: { endpoint: { type: 'string' } } } } } },
+        responses: { 200: ok('Quitadas', { type: 'object', properties: { removed: { type: 'integer' }, appStatus: { type: 'string' } } }), 401: unauthorized },
+      },
+    },
+    '/api/guardian-portal/push/test': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Enviar una notificación de prueba a los dispositivos del tutor',
+        security: guardianBearer,
+        responses: {
+          200: ok('Enviada', { type: 'object', properties: { sent: { type: 'boolean' }, reason: nullableString() } }),
+          401: unauthorized,
+          409: errorResponse('Sin dispositivos suscritos, Web Push no configurado o el servicio push falló'),
+        },
+      },
+    },
+    '/api/guardian-portal/password/forgot': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Recuperar contraseña: enviar enlace por correo (público)',
+        description:
+          'Envía a `<GUARDIAN_PORTAL_URL>/recuperar#token=...` (vence en 60 min, solo el último enlace sirve). La respuesta es la misma exista o no el correo. ' +
+          'No reenvía si se pidió otro hace menos de 1 minuto.',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email' } } } } } },
+        responses: {
+          200: ok('Solicitud recibida', { type: 'object', properties: { message: { type: 'string' } } }),
+          400: errorResponse('Falta email'),
+          502: errorResponse('No se pudo enviar el correo'),
+        },
+      },
+    },
+    '/api/guardian-portal/password/validate': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Validar el enlace de recuperación (público)',
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['token'], properties: { token: { type: 'string' } } } } } },
+        responses: {
+          200: ok('Enlace vigente', { type: 'object', properties: { name: { type: 'string' }, email: { type: 'string', format: 'email' }, expiresAt: { type: 'string', format: 'date-time' } } }),
+          400: errorResponse('Falta token'),
+          404: errorResponse('Enlace inexistente'),
+          410: errorResponse('Enlace usado o vencido, o cuenta inactiva'),
+        },
+      },
+    },
+    '/api/guardian-portal/password/reset': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Cambiar la contraseña con el enlace (público)',
+        description: 'El enlace queda usado, se desbloquea la cuenta y se cierran todas sus sesiones. Luego inicia sesión con la nueva contraseña.',
+        requestBody: { required: true, content: json('PasswordResetRequest') },
+        responses: {
+          200: ok('Contraseña cambiada', { type: 'object', properties: { email: { type: 'string', format: 'email' } } }),
+          400: errorResponse('Contraseña corta, no coincide o falta token'),
+          404: errorResponse('Enlace inexistente'),
+          410: errorResponse('Enlace usado o vencido'),
         },
       },
     },
@@ -3846,8 +4354,9 @@ const openapi = {
     '/api/face-parameters': {
       get: {
         tags: ['Face Parameters'],
-        summary: 'Obtener la última versión de parámetros (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
-        security: bearer,
+        summary: 'Obtener la última versión de parámetros (SUPERADMIN / APP_ADMIN / DOOR_STAFF / GUARDIAN)',
+        description: 'También acepta la sesión del portal de padres (cookie `guardian_session`), para registrar el rostro desde la app.',
+        security: [...bearer, ...guardianBearer],
         responses: {
           200: ok('Última versión (la de mayor "version")', ref('FaceParameters')),
           401: unauthorized,
@@ -3871,8 +4380,8 @@ const openapi = {
     '/api/face-parameters/{version}': {
       get: {
         tags: ['Face Parameters'],
-        summary: 'Obtener una versión de parámetros (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
-        security: bearer,
+        summary: 'Obtener una versión de parámetros (SUPERADMIN / APP_ADMIN / DOOR_STAFF / GUARDIAN)',
+        security: [...bearer, ...guardianBearer],
         parameters: [versionParam],
         responses: {
           200: ok('Versión solicitada', ref('FaceParameters')),
@@ -3987,15 +4496,33 @@ const openapi = {
         summary: 'Crear varios horarios (SUPERADMIN / APP_ADMIN)',
         description:
           'Todos o ninguno (una sola transacción). Se crean sin aulas (se relacionan desde /api/classrooms). ' +
-          'APP_ADMIN crea siempre en su colegio (`schoolId` se ignora).',
+          'APP_ADMIN crea siempre en su colegio (`schoolId` se ignora).\n\n' +
+          'Dos formas de body:\n' +
+          '- Un **arreglo** de horarios (`data` = horarios creados).\n' +
+          '- **Importación** desde plantilla-horarios.xlsx: `{ schoolId?, dryRun?, rows }`, con los valores como en la hoja ' +
+          '("Primaria", "07:45", "Lunes a viernes", "19/12/2026"). `data` = `{ dryRun, valid, created, items }`; con `dryRun` solo valida (200).\n\n' +
+          'Si alguna fila es inválida responde 400 con `errors: [{ row, message }]` (todas las filas con error) y no crea ninguna.',
         security: bearer,
+        parameters: [query('dryRun', { type: 'boolean' }, 'Solo validar (también en el body)')],
         requestBody: {
           required: true,
-          content: { 'application/json': { schema: { type: 'array', items: ref('CreateScheduleRequest') } } },
+          content: {
+            'application/json': {
+              schema: { oneOf: [{ type: 'array', items: ref('CreateScheduleRequest') }, ref('ScheduleBulkRequest')] },
+              example: {
+                rows: [
+                  { row: 2, level: 'Inicial', startTime: '08:00', endTime: '12:30', days: 'Lunes a viernes' },
+                  { row: 4, level: 'Secundaria', startTime: '07:30', endTime: '14:00', days: 'Lu, Mi, Vi' },
+                  { row: 5, level: 'Todos', startTime: '08:00', endTime: '12:00', days: 'Sábado', startDate: '19/12/2026' },
+                ],
+              },
+            },
+          },
         },
         responses: {
-          201: ok('Horarios creados', { type: 'array', items: ref('ScheduleItem') }),
-          400: errorResponse('El body no es un array o algún horario es inválido; no se crea ninguno'),
+          200: ok('Validación (dryRun)', { type: 'object', properties: { dryRun: { type: 'boolean' }, valid: { type: 'integer' }, created: { type: 'integer' }, items: { type: 'array', items: ref('ScheduleItem') } } }),
+          201: ok('Horarios creados (arreglo, o { dryRun, valid, created, items } en la importación)', { type: 'array', items: ref('ScheduleItem') }),
+          400: { description: 'Filas con errores; no se crea ninguno', content: json('BulkImportError') },
           401: unauthorized,
           403: forbidden,
         },

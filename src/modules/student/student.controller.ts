@@ -23,6 +23,12 @@ export async function create(req: Request, res: Response) {
     res.status(201).json({ status: true, data: id });
 }
 
+// Import from plantilla-alumnos.xlsx (see studentService.bulkCreate).
+export async function bulkCreate(req: Request, res: Response) {
+    const data = await studentService.bulkCreate(req.body, req.query, req.user);
+    res.status(data.dryRun ? 200 : 201).json({ status: true, data });
+}
+
 export async function update(req: Request<{ id: string }>, res: Response) {
     await studentService.update(req.params.id, req.body ?? {}, req.user);
     res.status(200).json({ status: true, data: req.params.id });

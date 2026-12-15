@@ -54,6 +54,16 @@ export default {
     invitationMaxAttempts: Number(env.GUARDIAN_INVITATION_MAX_ATTEMPTS) || 5,
     // Own cookie, so a parent session never replaces (or is taken for) a panel session in the same browser.
     cookieName: env.GUARDIAN_AUTH_COOKIE_NAME || 'guardian_session',
+    // Password recovery link (<GUARDIAN_PORTAL_URL>/recuperar#token=...).
+    passwordResetTtlMinutes: Number(env.GUARDIAN_PASSWORD_RESET_TTL_MINUTES) || 60,
+  },
+  // Web Push (VAPID) for the parents' app. Generate the keys once with `npx web-push generate-vapid-keys`.
+  // Without them messages are only recorded (and logged), not sent.
+  webPush: {
+    publicKey: env.WEB_PUSH_PUBLIC_KEY?.trim() || '',
+    privateKey: env.WEB_PUSH_PRIVATE_KEY?.trim() || '',
+    // mailto: or https: URL the push services can contact; defaults to the mail sender.
+    subject: env.WEB_PUSH_SUBJECT?.trim() || (env.MAIL_SENDER_EMAIL ? `mailto:${env.MAIL_SENDER_EMAIL}` : ''),
   },
   redisUrl: env.REDIS_URL || undefined,
   // 'blob' = Vercel Blob; 's3' (default) = S3-compatible (MinIO / R2 / S3).

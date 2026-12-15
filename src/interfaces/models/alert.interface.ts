@@ -2,6 +2,7 @@
 import type { Model, NonAttribute, Optional } from 'sequelize';
 import type { AlertType } from '../../db/models/enums.ts';
 import type { PickupInstance } from './pickup.interface.ts';
+import type { PickupReviewInstance } from './pickup-review.interface.ts';
 import type { SchoolInstance } from './school.interface.ts';
 import type { StudentInstance } from './student.interface.ts';
 import type { UserInstance } from './user.interface.ts';
@@ -26,4 +27,5 @@ export interface AlertInstance extends Model<AlertAttributes, AlertCreationAttri
   student?: NonAttribute<StudentInstance>;
   pickup?: NonAttribute<PickupInstance>;
   resolvedBy?: NonAttribute<UserInstance>;
+  pickupReviews?: NonAttribute<PickupReviewInstance[]>;
 }

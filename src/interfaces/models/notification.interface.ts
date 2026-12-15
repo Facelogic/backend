@@ -21,9 +21,10 @@ export interface NotificationAttributes {
   openedAt: Date | null;
   response: string | null;
   respondedAt: Date | null;
+  channel: string | null;
 }
 
-export type NotificationCreationAttributes = Optional<NotificationAttributes, 'id' | 'pickupId' | 'attemptNumber' | 'delivered' | 'undeliveredReason' | 'withPhoto' | 'openedAt' | 'response' | 'respondedAt'>;
+export type NotificationCreationAttributes = Optional<NotificationAttributes, 'id' | 'pickupId' | 'attemptNumber' | 'delivered' | 'undeliveredReason' | 'withPhoto' | 'openedAt' | 'response' | 'respondedAt' | 'channel'>;
 
 export interface NotificationInstance extends Model<NotificationAttributes, NotificationCreationAttributes>, NotificationAttributes {
   school?: NonAttribute<SchoolInstance>;

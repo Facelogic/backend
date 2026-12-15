@@ -2,7 +2,7 @@
 
 Cómo el backend avisa a los apoderados cuando un alumno sigue sin ser recogido después de la salida.
 
-> Estado: **implementado** el cálculo, el registro y la programación de los recordatorios. El **envío** es por ahora un `console.log` (§6); falta conectar el canal real (push, SMS o WhatsApp).
+> Estado: **implementado** el cálculo, el registro, la programación y el **envío por Web Push** a la app de padres (§6).
 
 Código: `src/modules/pickup-reminder/pickup-reminder.service.ts` (función `sendDueReminders`), programado desde `src/server.ts`.
 
@@ -88,24 +88,32 @@ Si el alumno no tiene ningún apoderado así, se omite: no hay a quién avisar y
 | `attemptNumber` | 1, 2, 3… (número de recordatorio del día) |
 | `studentId`, `guardianId`, `schoolId` | Alumno, apoderado y colegio |
 | `sentAt` | Momento del envío |
-| `delivered` | `true` |
+| `delivered` | `true` si llegó por Web Push (§6) |
 | `pickupId` | `NULL` (aún no hay recojo) |
 
 Estas filas son la fuente de verdad: en cada ejecución se cuentan los recordatorios `REMINDER` del alumno desde el inicio del día (`MAX(attemptNumber)`) y la hora del último (`MAX(sentAt)`). Por eso un reinicio del servidor no repite recordatorios ya enviados.
 
 ---
 
-## 6. Envío (provisional)
+## 6. Envío (Web Push)
 
-Por ahora el envío es un `console.log` en la función `sendReminder`:
+Los recordatorios se envían por **Web Push** a los dispositivos donde el apoderado activó las notificaciones en la app de
+padres (`PushSubscription`, ver [portal-padres.md](portal-padres.md) §8). Texto:
 
 ```
-[pickup-reminder] (1/3) María Pérez (987654321): Juan Pérez aún no ha sido recogido(a); su salida fue a las 13:00.
+Recordatorio de recojo (1/3)
+Juan Pérez aún no ha sido recogido(a); su salida fue a las 13:00.
 ```
 
-Para conectar el canal real basta con reemplazar el cuerpo de `sendReminder(reminder, guardian)`; recibe el alumno, el horario, el número de intento, el total y el apoderado (`id`, `name`, `phone`).
+- Las filas `Notification` se crean dentro de la transacción con `delivered = false` (`undeliveredReason = 'Pendiente de envío'`)
+  y se envían **después del commit**, para no avisar de recordatorios que no quedaron registrados.
+- Con el resultado se actualiza la fila: `delivered = true` y `channel = 'WEB_PUSH'`, o `delivered = false` con el motivo
+  (`Sin notificaciones activadas en la app`, `Web Push no configurado`, `Suscripción vencida`…).
+- Sin claves VAPID (`WEB_PUSH_PUBLIC_KEY` / `WEB_PUSH_PRIVATE_KEY`) solo se registran y se escriben en el log.
+- El apoderado los ve también en la app: `GET /api/guardian-portal/notifications` y
+  `GET /api/guardian-portal/students/:id/reminders`.
 
-El envío se hace **después del commit** de la transacción, para no avisar de recordatorios que no quedaron registrados. Si el canal real puede fallar, conviene registrar el error en `Notification.delivered = false` / `undeliveredReason`.
+El conteo de recordatorios (§5) usa las filas, no si llegaron: un recordatorio no entregado cuenta igual.
 
 ---
 

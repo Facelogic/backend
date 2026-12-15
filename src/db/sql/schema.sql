@@ -471,6 +471,7 @@ CREATE TABLE "Notification" (
     "openedAt" TIMESTAMPTZ(3),
     "response" VARCHAR(200),
     "respondedAt" TIMESTAMPTZ(3),
+    "channel" VARCHAR(20),
 
     CONSTRAINT "Notification_pkey" PRIMARY KEY ("id")
 );
@@ -507,6 +508,46 @@ CREATE TABLE "PickupCode" (
     "usedAt" TIMESTAMPTZ(3),
 
     CONSTRAINT "PickupCode_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "PushSubscription" (
+    "id" UUID NOT NULL,
+    "guardianId" UUID NOT NULL,
+    "endpoint" VARCHAR(1000) NOT NULL,
+    "p256dh" VARCHAR(200) NOT NULL,
+    "auth" VARCHAR(100) NOT NULL,
+    "userAgent" VARCHAR(300),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "lastSuccessAt" TIMESTAMPTZ(3),
+
+    CONSTRAINT "PushSubscription_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "PickupReview" (
+    "id" UUID NOT NULL,
+    "pickupId" UUID NOT NULL,
+    "guardianId" UUID NOT NULL,
+    "authorized" BOOLEAN NOT NULL,
+    "note" VARCHAR(150),
+    "alertId" UUID,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "PickupReview_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "PasswordReset" (
+    "id" UUID NOT NULL,
+    "userId" UUID NOT NULL,
+    "tokenHash" CHAR(64) NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "expiresAt" TIMESTAMPTZ(3) NOT NULL,
+    "usedAt" TIMESTAMPTZ(3),
+
+    CONSTRAINT "PasswordReset_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -826,6 +867,24 @@ CREATE UNIQUE INDEX "PickupCode_fingerprint_key" ON "PickupCode"("fingerprint");
 CREATE INDEX "PickupCode_studentId_createdAt_idx" ON "PickupCode"("studentId", "createdAt");
 
 -- CreateIndex
+CREATE UNIQUE INDEX "PushSubscription_endpoint_key" ON "PushSubscription"("endpoint");
+
+-- CreateIndex
+CREATE INDEX "PushSubscription_guardianId_idx" ON "PushSubscription"("guardianId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PickupReview_pickupId_guardianId_key" ON "PickupReview"("pickupId", "guardianId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PasswordReset_tokenHash_key" ON "PasswordReset"("tokenHash");
+
+-- CreateIndex
+CREATE INDEX "PasswordReset_userId_idx" ON "PasswordReset"("userId");
+
+-- CreateIndex
+CREATE INDEX "Notification_guardianId_sentAt_idx" ON "Notification"("guardianId", "sentAt");
+
+-- CreateIndex
 CREATE INDEX "ReportDownload_schoolId_createdAt_idx" ON "ReportDownload"("schoolId", "createdAt");
 
 -- CreateIndex
@@ -1140,3 +1199,18 @@ ALTER TABLE "media" ADD CONSTRAINT "media_school_id_fkey" FOREIGN KEY ("school_i
 
 -- AddForeignKey
 ALTER TABLE "media" ADD CONSTRAINT "media_station_id_fkey" FOREIGN KEY ("station_id") REFERENCES "Station"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PushSubscription" ADD CONSTRAINT "PushSubscription_guardianId_fkey" FOREIGN KEY ("guardianId") REFERENCES "Guardian"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PickupReview" ADD CONSTRAINT "PickupReview_pickupId_fkey" FOREIGN KEY ("pickupId") REFERENCES "Pickup"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PickupReview" ADD CONSTRAINT "PickupReview_guardianId_fkey" FOREIGN KEY ("guardianId") REFERENCES "Guardian"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PickupReview" ADD CONSTRAINT "PickupReview_alertId_fkey" FOREIGN KEY ("alertId") REFERENCES "Alert"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PasswordReset" ADD CONSTRAINT "PasswordReset_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;

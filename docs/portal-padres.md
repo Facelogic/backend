@@ -19,7 +19,8 @@ Padre elige su contraseña  ──►  POST /account  (crea su usuario)
 Padre inicia sesión con su correo  ──►  POST /login  (cookie guardian_session)
                                                           │
 Perfil (/me) · rostro (/me/enrollment) · sus alumnos (/students) · quién los recoge (/students/:id/guardians)
-Estado del día (/students/:id/status) · detalle del recojo · rectificar · código de recojo temporal
+Estado del día (/students/:id/status) · detalle del recojo · "¿lo reconoces?" · códigos de recojo temporales
+Notificaciones push (/push) · mensajes (/notifications) · historial · intentos no autorizados · recordatorios
 ```
 
 Prefijo de todas las rutas: `/api/guardian-portal`.
@@ -109,6 +110,28 @@ Después, el padre inicia sesión con el **correo** que se le mostró y su contr
 | 403 | La cuenta no está activa, o no es de tutor (los usuarios del panel no entran aquí). |
 | 423 | Cuenta bloqueada temporalmente por intentos fallidos. |
 
+### Recuperar la contraseña (público)
+
+| Método | Ruta | |
+|---|---|---|
+| POST | `/password/forgot` | `{ "email" }`. Envía un enlace a `<GUARDIAN_PORTAL_URL>/recuperar#token=<token>`. Responde lo mismo exista o no el correo. |
+| POST | `/password/validate` | `{ "token" }`. Devuelve `{ name, email, expiresAt }` para mostrarlo antes de pedir la contraseña. |
+| POST | `/password/reset` | `{ "token", "password", "confirmPassword" }`. Cambia la contraseña. |
+
+- El enlace vence en **60 minutos** (`GUARDIAN_PASSWORD_RESET_TTL_MINUTES`), sirve una sola vez y solo funciona el último
+  que se envió. Si se pide otro antes de 1 minuto, no se reenvía.
+- El token va en el fragmento (`#token=`), así que el navegador no lo envía a ningún servidor: la página lo lee con
+  `location.hash` y lo manda en el body.
+- Al cambiarla se desbloquea la cuenta y **se cierran todas sus sesiones**.
+- Solo funciona con cuentas de tutor activas.
+
+| Código | Cuándo |
+|---|---|
+| 400 | Falta `email` / `token`, contraseña de menos de 8 caracteres o `confirmPassword` distinta. |
+| 404 | El enlace no existe. |
+| 410 | El enlace ya se usó, venció, o la cuenta no está activa. |
+| 502 | No se pudo enviar el correo (`/password/forgot`). |
+
 Separación del panel del colegio:
 
 - Los tutores reciben 403 en `/api/auth/login`, y los usuarios del panel en `/login` del portal.
@@ -133,7 +156,7 @@ Separación del panel del colegio:
     "documentTypeId": "…",
     "documentType": "DNI",
     "document": "45678912",
-    "school": { "id": "…", "name": "Colegio San Martín" },
+    "school": { "id": "…", "name": "Colegio San Martín", "phone": "014567890", "address": "Av. Los Olivos 123" },
     "receivesPhotos": true,
     "imageUseAuthorized": false,
     "biometricConsent": true,
@@ -143,6 +166,9 @@ Separación del panel del colegio:
   }
 }
 ```
+
+`school.phone` es el teléfono del colegio, para que el padre pueda llamar (por ejemplo, si olvidó su contraseña o hay
+un problema con un recojo).
 
 ### `PUT /me`
 
@@ -258,6 +284,9 @@ reemplazarlo.
 Un tutor no puede registrar el rostro de otro tutor, porque cada uno registra el suyo. Un adulto autorizado con cuenta
 también registra su rostro él mismo.
 
+Para calcular los descriptores, la app necesita los parámetros faciales: `GET /api/face-parameters` (y
+`/api/face-parameters/:version`) acepta también la sesión del portal (`guardian_session` o Bearer). Solo lectura.
+
 ## 6. Estado del alumno
 
 ### `GET /students/:studentId/status`
@@ -286,7 +315,16 @@ Para cualquier tutor o adulto autorizado con vínculo vigente.
       "relationship": "Tío",
       "occurredAt": "2026-12-11T18:42:00.000Z",
       "time": "13:42",
-      "photoUrl": "https://…"
+      "photoUrl": "https://…",
+      "recognition": {
+        "answer": "CONFIRMED",
+        "recognized": true,
+        "note": null,
+        "answeredAt": "2026-12-11T18:50:00.000Z",
+        "alert": null,
+        "canAnswer": true,
+        "canDispute": true
+      }
     }
   }
 }
@@ -303,6 +341,16 @@ Para cualquier tutor o adulto autorizado con vínculo vigente.
 | `PENDING_PICKUP` | Por recoger | Ya pasó `exitTime` y aún no lo recogen. |
 | `IN_SCHOOL` | En colegio | Entre `entryTime` (o su llegada, si fue antes) y `exitTime`. |
 | `OUT_OF_SCHEDULE` | Fuera de horario | Antes de la hora de entrada, o un día sin clases. |
+
+`pickup.recognition` es la respuesta del usuario a **"¿lo reconoces?"** (ver rectificar, más abajo). También viene en
+`/status/detail` y, resumida (`answer`, `answeredAt`), en `/history`:
+
+| Campo | |
+|---|---|
+| `answer` | `CONFIRMED` (lo reconoce), `DISPUTED` (no lo reconoce) o `null` (aún no responde). `recognized` es lo mismo como booleano. |
+| `alert` | Reporte que se creó para el colegio al responder que no: `status` `OPEN` / `RESOLVED`, y la nota del colegio al resolverlo. |
+| `canAnswer` | Es tutor del alumno y no hay un reporte abierto de ese recojo. Los adultos autorizados no responden. |
+| `canDispute` | `canAnswer` y el colegio permite reportar (`disputeButtonEnabled`). Si es `false`, la app solo debe ofrecer "Sí". |
 
 `pickup.photoUrl` es una URL temporal y sigue las mismas reglas que los avisos de salida: es `null` si no hay foto, si
 venció, si el colegio no muestra fotos (`notificationShowsPhoto`) o si quien recogió es un tutor que no dio
@@ -357,7 +405,9 @@ Solo tutores. El tutor confirma si quien recogió al alumno estaba autorizado.
 - `authorized: false` crea una alerta `GUARDIAN_DISPUTED` para el colegio, vinculada al recojo. El colegio la ve con la
   foto en `GET /api/alerts` y la cierra con `PUT /api/alerts/:id/resolve`. Solo si el colegio tiene
   `disputeButtonEnabled`; si no, responde 403. Si ya hay una alerta pendiente para ese recojo, responde 409.
-- En ambos casos, la respuesta (`CONFIRMED` / `DISPUTED`) queda guardada en el aviso de salida del tutor, si lo recibió.
+- La respuesta se guarda en `PickupReview` (una por tutor y recojo) y se devuelve en `recognition` de `/status`,
+  `/status/detail` e `/history`. Se puede cambiar mientras no haya un reporte abierto de ese recojo (409).
+- También queda en el aviso de salida del tutor (`response`), que además se marca como leído.
 
 ## 7. Código de recojo temporal
 
@@ -385,6 +435,170 @@ Sirve cuando ninguna de las personas autorizadas puede recoger al alumno.
   2. `POST /api/pickups` con `method: "CODE"` y `pickupCode` registra el recojo y **desactiva el código** (`USED`).
      Si el código ya se usó, venció o es de otro alumno, el recojo se rechaza.
 
+### `GET /students/:studentId/pickup-codes`
+
+Códigos del alumno de los últimos 30 días, del más reciente al más antiguo. Filtro opcional `?status=VALID`. **El
+código en sí no se devuelve** (solo se guarda su hash): la app debe guardarlo al crearlo si quiere mostrarlo de nuevo.
+
+```json
+{
+  "status": true,
+  "data": [
+    {
+      "id": "…",
+      "recipientName": "Rosa Quispe Huamán",
+      "recipientDocumentTypeId": "…",
+      "recipientDocumentType": "DNI",
+      "recipientDocument": "43218765",
+      "requestedBy": { "guardianId": "…", "name": "María Torres Díaz" },
+      "createdByMe": true,
+      "createdAt": "2026-12-11T14:00:00.000Z",
+      "expiresAt": "2026-12-12T02:00:00.000Z",
+      "status": "VALID",
+      "usedAt": null,
+      "pickupId": null,
+      "canRevoke": true
+    }
+  ]
+}
+```
+
+`status`: `VALID`, `USED` (con `usedAt` y `pickupId`), `EXPIRED` (un `VALID` ya vencido se devuelve así) o `REVOKED`.
+
+### `DELETE /students/:studentId/pickup-codes/:codeId`
+
+Anula un código vigente: deja de servir en la puerta (`REVOKED`) y ya no cuenta para `codesPerStudentPerDay`. Los
+tutores pueden anular cualquiera del alumno; los demás, solo los que generaron. Devuelve el código actualizado.
+
+| Código | Cuándo |
+|---|---|
+| 403 | No es tutor y el código lo generó otra persona. |
+| 404 | El alumno o el código no existen, o no hay vínculo vigente. |
+| 409 | El código ya se usó, venció o fue anulado. |
+
+## 8. Notificaciones push (Web Push)
+
+La app (PWA) recibe los avisos por **Web Push** (VAPID). Flujo:
+
+1. `GET /push/public-key` (público) → `{ "enabled": true, "publicKey": "BEl…" }`.
+2. En el navegador: `registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey })`.
+3. `POST /push/subscriptions` con `subscription.toJSON()`:
+   ```json
+   { "endpoint": "https://fcm.googleapis.com/fcm/send/…", "keys": { "p256dh": "…", "auth": "…" } }
+   ```
+   Responde `201 { id, appStatus: "NOTIFICATIONS_ENABLED" }`. Si el endpoint ya existe se actualiza (y pasa a este
+   usuario). Cada navegador o dispositivo es una suscripción.
+4. Al desactivar notificaciones o cerrar sesión: `DELETE /push/subscriptions { "endpoint" }` (sin `endpoint` quita todas).
+   Sin suscripciones, `appStatus` vuelve a `INSTALLED`.
+
+Otros: `GET /push/subscriptions` (dispositivos suscritos) y `POST /push/test` (envía una notificación de prueba; 409 si no
+llegó a ningún dispositivo).
+
+**Qué se envía.** El service worker recibe un JSON:
+
+```json
+{
+  "title": "Salida del colegio",
+  "body": "Jorge Ramírez Soto recogió a Lucía Torres Ramos a las 13:42. ¿Lo reconoces?",
+  "url": "/alumnos/<studentId>",
+  "tag": "exit-<notificationId>",
+  "data": { "notificationId": "…", "type": "EXIT", "studentId": "…", "pickupId": "…", "askRecognition": true }
+}
+```
+
+| `type` | Cuándo | Destinatarios |
+|---|---|---|
+| `EXIT` | Se registra un recojo con `guardianNotified = true`. | Tutores con `receivesNotifications`. |
+| `UNAUTHORIZED_ALERT` | Se registra un recojo `DENIED` con `guardianNotified = true`. | Tutores con `receivesNotifications`. |
+| `REMINDER` | El alumno sigue sin ser recogido (ver [recordatorios-recojo.md](recordatorios-recojo.md)). | Tutores con `receivesNotifications`. |
+
+Cada aviso se guarda en `Notification` (`delivered`, `channel = WEB_PUSH`, o `undeliveredReason` si no se pudo:
+`Sin notificaciones activadas en la app`, `Web Push no configurado`, `Suscripción vencida`…). Las suscripciones que el
+servicio push da por vencidas (404 / 410) se borran solas. Los avisos se envían tras guardar el recojo o el
+recordatorio; los no entregados siguen visibles en `/notifications`.
+
+## 9. Mensajes, historial, intentos no autorizados y recordatorios
+
+### `GET /notifications`
+
+Mensajes del usuario, del más reciente al más antiguo. Filtros: `studentId`, `type` (`EXIT`, `UNAUTHORIZED_ALERT`,
+`REMINDER`, `ARRIVAL`), `unread` (`true` / `false`), `page`, `pageSize`.
+
+```json
+{
+  "status": true,
+  "data": {
+    "items": [
+      {
+        "id": "…",
+        "type": "EXIT",
+        "title": "Salida del colegio",
+        "body": "Jorge Ramírez Soto recogió a Lucía Torres Ramos a las 13:42. ¿Lo reconoces?",
+        "student": { "id": "…", "firstName": "Lucía", "lastName": "Torres Ramos" },
+        "pickupId": "…",
+        "attemptNumber": 1,
+        "sentAt": "2026-12-11T18:42:05.000Z",
+        "delivered": true,
+        "channel": "WEB_PUSH",
+        "undeliveredReason": null,
+        "withPhoto": true,
+        "read": false,
+        "openedAt": null,
+        "response": null,
+        "respondedAt": null
+      }
+    ],
+    "pagination": { "page": 1, "pageSize": 10, "total": 1, "totalPages": 1 },
+    "unread": 1
+  }
+}
+```
+
+`unread` cuenta todos los no leídos, sin filtros (para el globo de la campana).
+
+| Método | Ruta | |
+|---|---|---|
+| PUT | `/notifications/:id/read` | Marca un mensaje como leído (se guarda la primera vez). Devuelve el mensaje. |
+| PUT | `/notifications/read-all` | `{ "studentId"? }`. Marca todos (o los de un alumno). Devuelve `{ updated }`. |
+
+### `GET /students/:studentId/history`
+
+Recojos del alumno (sin los `DENIED`), del más reciente al más antiguo, paginados (`{ items, pagination }`). Filtros:
+`dateFrom`, `dateTo` (`YYYY-MM-DD`, incluidos), `page`, `pageSize`. Cada recojo trae `code`, `date`, `time`, `status`,
+`pickedUpBy`, `relationship`, `method`, `validation` / `validationLabel`, `station`, `photoUrl` (mismas reglas que en
+`/status`) y `recognition: { answer, answeredAt }` del usuario.
+
+### `GET /students/:studentId/unauthorized-attempts`
+
+**Solo tutores.** Recojos que el colegio rechazó (`DENIED`): alguien intentó recoger al alumno y no se le permitió.
+Mismos filtros y paginación que `/history`. Cada intento trae `attemptedBy`, `method`, `validationLabel`, `reason` (lo que
+anotó la puerta), `station` y `photoUrl`.
+
+### `GET /students/:studentId/reminders`
+
+Recordatorios de recojo del alumno en un día (`?date=YYYY-MM-DD`, por defecto hoy).
+
+```json
+{
+  "status": true,
+  "data": {
+    "student": { "id": "…", "firstName": "Lucía", "lastName": "Torres Ramos", "grade": "3°", "section": "A" },
+    "date": "2026-12-11",
+    "settings": { "enabled": true, "pickupWindowMinutes": 30, "firstAfterMinutes": 30, "intervalMinutes": 30, "total": 3 },
+    "exitTime": "13:00",
+    "firstReminderTime": "14:00",
+    "items": [
+      { "attemptNumber": 1, "total": 3, "sentAt": "2026-12-11T19:00:00.000Z", "time": "14:00", "receivedByMe": true, "notificationId": "…", "delivered": true, "read": false }
+    ]
+  }
+}
+```
+
+- `items`: uno por número de recordatorio, lo haya recibido o no el usuario (`receivedByMe`; solo reciben los tutores con
+  `receivesNotifications`).
+- `exitTime` y `firstReminderTime` solo se calculan para hoy; `firstReminderTime` es `null` si el colegio no envía
+  recordatorios o el alumno no tiene clases.
+
 ## Configuración
 
 | Variable | Por defecto | |
@@ -393,6 +607,9 @@ Sirve cuando ninguna de las personas autorizadas puede recoger al alumno.
 | `GUARDIAN_INVITATION_TTL_HOURS` | `72` | Vigencia del código de invitación. |
 | `GUARDIAN_INVITATION_MAX_ATTEMPTS` | `5` | Intentos fallidos antes de anular el código. |
 | `GUARDIAN_AUTH_COOKIE_NAME` | `guardian_session` | Cookie de sesión del portal. |
+| `GUARDIAN_PASSWORD_RESET_TTL_MINUTES` | `60` | Vigencia del enlace para recuperar la contraseña. |
+| `WEB_PUSH_PUBLIC_KEY` / `WEB_PUSH_PRIVATE_KEY` | | Claves VAPID. Se generan una sola vez con `npx web-push generate-vapid-keys`. Sin ellas los avisos se guardan pero no se envían. |
+| `WEB_PUSH_SUBJECT` | `mailto:<MAIL_SENDER_EMAIL>` | Contacto (`mailto:` o `https:`) para los servicios push. |
 | `CORS_ORIGINS` | | Debe incluir el dominio de la web de padres. |
 
 Base de datos (con `npm run db:migrate` o los scripts de `src/db/sql/dev/`):
@@ -401,6 +618,8 @@ Base de datos (con `npm run db:migrate` o los scripts de `src/db/sql/dev/`):
   `invitationExpiresAt` e `invitationFailedAttempts`, y crea el rol `GUARDIAN`.
 - `20261212000000-pickup-code-recipient-document`: en `PickupCode`, `recipientNationalId` (solo DNI) pasa a
   `recipientDocument` + `recipientDocumentTypeId`.
+- `20261215000000-guardian-app-messaging`: crea `PushSubscription`, `PickupReview` y `PasswordReset`, agrega
+  `Notification.channel` y copia a `PickupReview` las respuestas ya guardadas en los avisos de salida.
 
 ## Limitaciones
 

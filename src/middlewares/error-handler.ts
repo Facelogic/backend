@@ -10,11 +10,11 @@ const BODY_PARSER_MESSAGES: Record<string, string> = {
 };
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
-export default function errorHandler(err: Error & { status?: number; type?: string }, req: Request, res: Response, next: NextFunction) {
+export default function errorHandler(err: Error & { status?: number; type?: string; details?: unknown }, req: Request, res: Response, next: NextFunction) {
   const status = err.status || 500;
   if (status >= 500) console.error(err);
   const message = status >= 500
     ? 'Error interno del servidor'
     : (err.type && BODY_PARSER_MESSAGES[err.type]) || err.message;
-  res.status(status).json({ error: message });
+  res.status(status).json(status < 500 && err.details !== undefined ? { error: message, errors: err.details } : { error: message });
 }

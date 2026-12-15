@@ -9,12 +9,16 @@ import {
     FaceTemplate,
     Guardian,
     LearnedFaceTemplate,
+    PasswordReset,
     Role,
     School,
     sequelize,
+    Session,
     Student,
     User,
 } from "../../db/models/index.ts";
+import { generateToken, hashToken, normalizeEmail } from "../../helper/auth.helper.ts";
+import { sendPasswordResetEmail } from "../../services/mail/index.ts";
 import {
     GUARDIAN_ROLE_CODE,
     guardianConflict,
@@ -155,7 +159,7 @@ async function findOwnGuardian(user?: UserInstance): Promise<GuardianInstance> {
     const guardian = await Guardian.findOne({
         where: { userId: user.id },
         include: [
-            { model: School, as: 'school', attributes: ['id', 'name'] },
+            { model: School, as: 'school', attributes: ['id', 'name', 'phone', 'address'] },
             { model: DocumentType, as: 'documentType', attributes: ['name'] },
             { model: FaceEnrollment, as: 'faceEnrollment', attributes: ['id'] },
         ],
@@ -174,7 +178,9 @@ function toProfile(guardian: GuardianInstance): GuardianProfile {
         documentTypeId: guardian.documentTypeId,
         documentType: guardian.documentType?.name ?? null,
         document: guardian.document,
-        school: guardian.school ? { id: guardian.school.id, name: guardian.school.name } : null,
+        school: guardian.school
+            ? { id: guardian.school.id, name: guardian.school.name, phone: guardian.school.phone, address: guardian.school.address }
+            : null,
         receivesPhotos: guardian.receivesPhotos,
         imageUseAuthorized: guardian.imageUseAuthorized,
         biometricConsent: guardian.consentSignedAt !== null,
@@ -283,4 +289,97 @@ export async function addStudentGuardian(studentId: string, input: StudentGuardi
 export async function removeStudentGuardian(studentId: string, guardianId: string, user?: UserInstance): Promise<void> {
     const student = await findOwnStudent(studentId, user);
     await revokeGuardian(student, guardianId, { onlyAuthorized: true });
+}
+
+// ---- Password recovery -----------------------------------------------------------------------------------------------
+//   1. POST /password/forgot { email } -> emails a link <GUARDIAN_PORTAL_URL>/recuperar#token=<token> (1 hour). The
+//      answer is the same whether the email exists or not, so it can't be used to find accounts.
+//   2. POST /password/validate { token } -> who it is for (the page shows it before asking the new password).
+//   3. POST /password/reset { token, password, confirmPassword } -> new password; every session of the user is closed.
+
+const RESET_PATH = '/recuperar';
+// A new link is not emailed again within this time (repeated clicks, abuse).
+const RESET_COOLDOWN_MS = 60 * 1000;
+const FORGOT_MESSAGE = 'Si el correo pertenece a una cuenta, te enviamos un enlace para cambiar la contraseña';
+
+function buildResetUrl(token: string): string {
+    if (!config.guardianPortal.url) throw new Error('GUARDIAN_PORTAL_URL no está configurado');
+    const url = new URL(RESET_PATH, config.guardianPortal.url);
+    url.hash = new URLSearchParams({ token }).toString();
+    return url.toString();
+}
+
+// Active GUARDIAN user with that email, or null.
+async function findGuardianUser(email: string) {
+    if (!email) return null;
+    const user = await User.findOne({ where: { email, status: UserStatus.ACTIVE }, include: [{ model: Role, as: 'role', attributes: ['code'] }] });
+    return user?.role?.code === GUARDIAN_ROLE_CODE ? user : null;
+}
+
+export async function forgotPassword(input: { email?: unknown }): Promise<{ message: string }> {
+    const email = normalizeEmail(input.email);
+    if (!email) throw new HttpError(400, 'email es obligatorio');
+    const user = await findGuardianUser(email);
+    if (!user) return { message: FORGOT_MESSAGE };
+
+    const recent = await PasswordReset.findOne({
+        where: { userId: user.id, usedAt: null, createdAt: { [Op.gt]: new Date(Date.now() - RESET_COOLDOWN_MS) } },
+        attributes: ['id'],
+    });
+    if (recent) return { message: FORGOT_MESSAGE };
+
+    const { passwordResetTtlMinutes } = config.guardianPortal;
+    const token = generateToken();
+    const resetUrl = buildResetUrl(token);
+    // Only the latest link works.
+    await PasswordReset.destroy({ where: { userId: user.id, usedAt: null } });
+    await PasswordReset.create({
+        userId: user.id,
+        tokenHash: hashToken(token),
+        expiresAt: new Date(Date.now() + passwordResetTtlMinutes * 60_000),
+    });
+    try {
+        await sendPasswordResetEmail({ name: user.name, email: user.email, resetUrl, expiresInMinutes: passwordResetTtlMinutes });
+    } catch (err) {
+        console.error('Failed to send the password reset email:', err);
+        throw new HttpError(502, 'No se pudo enviar el correo, inténtalo más tarde');
+    }
+    return { message: FORGOT_MESSAGE };
+}
+
+async function findPendingReset(token: unknown) {
+    if (typeof token !== 'string' || !token.trim()) throw new HttpError(400, 'token es obligatorio');
+    const reset = await PasswordReset.findOne({
+        where: { tokenHash: hashToken(token.trim()) },
+        include: [{ model: User, as: 'user', include: [{ model: Role, as: 'role', attributes: ['code'] }] }],
+    });
+    if (!reset?.user || reset.user.role?.code !== GUARDIAN_ROLE_CODE) throw new HttpError(404, 'El enlace no existe o ya no es válido');
+    if (reset.usedAt) throw new HttpError(410, 'El enlace ya fue utilizado');
+    if (reset.expiresAt <= new Date()) throw new HttpError(410, 'El enlace ha expirado, solicita uno nuevo');
+    if (reset.user.status !== UserStatus.ACTIVE) throw new HttpError(410, 'La cuenta no está activa');
+    return reset as typeof reset & { user: NonNullable<typeof reset.user> };
+}
+
+export async function validatePasswordReset(input: { token?: unknown }) {
+    const reset = await findPendingReset(input.token);
+    return { name: reset.user.name, email: reset.user.email, expiresAt: reset.expiresAt.toISOString() };
+}
+
+export async function resetPassword(input: { token?: unknown; password?: unknown; confirmPassword?: unknown }): Promise<{ email: string }> {
+    const { password, confirmPassword } = input;
+    if (typeof password !== 'string' || password.length < MIN_PASSWORD) {
+        throw new HttpError(400, `La contraseña debe tener al menos ${MIN_PASSWORD} caracteres`);
+    }
+    if (confirmPassword !== undefined && confirmPassword !== password) throw new HttpError(400, 'Las contraseñas no coinciden');
+
+    const reset = await findPendingReset(input.token);
+    const passwordHash = await hashPassword(password);
+    await sequelize.transaction(async (transaction) => {
+        // Guarded so two concurrent submits can't both use the same link.
+        const [used] = await PasswordReset.update({ usedAt: new Date() }, { where: { id: reset.id, usedAt: null }, transaction });
+        if (!used) throw new HttpError(410, 'El enlace ya fue utilizado');
+        await reset.user.update({ passwordHash, failedAttempts: 0, lockedUntil: null }, { transaction });
+        await Session.destroy({ where: { userId: reset.user.id }, transaction });
+    });
+    return { email: reset.user.email };
 }

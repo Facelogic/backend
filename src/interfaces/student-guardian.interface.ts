@@ -90,7 +90,7 @@ export interface GuardianProfile {
     documentTypeId: string;
     documentType: string | null;
     document: string;
-    school: { id: string; name: string } | null;
+    school: { id: string; name: string; phone: string | null; address: string | null } | null;
     receivesPhotos: boolean;
     imageUseAuthorized: boolean;
     biometricConsent: boolean;

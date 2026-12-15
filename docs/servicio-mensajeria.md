@@ -2,7 +2,7 @@
 
 Diseño del servicio que envía mensajes a los apoderados (llegada, salida, recordatorios y alertas) por push, WhatsApp o SMS.
 
-> Estado: **propuesta, pendiente de implementar**. Hoy los mensajes se registran en `Notification` con `delivered: true` en el momento del evento, y el envío de los recordatorios es un `console.log` (ver [recordatorios-recojo.md](recordatorios-recojo.md)). §8 describe el orden de implementación.
+> Estado: **parcialmente implementado**. Ya existe el canal **Web Push** (`src/services/push`, suscripciones en `PushSubscription`) y los avisos de salida, intentos no autorizados y recordatorios se envían tras el commit del evento, guardando el resultado en `Notification` (`delivered`, `channel`, `undeliveredReason`). Ver [portal-padres.md](portal-padres.md) §8. Falta lo de esta propuesta: cola con reintentos, barrido de pendientes, WhatsApp / SMS y webhooks de estado.
 
 ---
 

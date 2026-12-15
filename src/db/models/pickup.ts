@@ -40,6 +40,7 @@ export default function definePickup(sequelize: Sequelize) {
       Pickup.hasMany(models.PickupPhoto, { foreignKey: 'pickupId', as: 'photos' });
       Pickup.hasMany(models.Notification, { foreignKey: 'pickupId', as: 'notifications' });
       Pickup.hasMany(models.Alert, { foreignKey: 'pickupId', as: 'alerts' });
+      Pickup.hasMany(models.PickupReview, { foreignKey: 'pickupId', as: 'pickupReviews' });
     },
   });
 }

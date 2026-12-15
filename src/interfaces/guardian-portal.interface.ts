@@ -1,4 +1,4 @@
-import type { ValidationMethod } from "../db/models/enums.ts";
+import type { CodeStatus, NotificationType, PickupStatus, ValidationMethod } from "../db/models/enums.ts";
 import type { GuardianKind } from "./student-guardian.interface.ts";
 
 // Student data shown in the parents' web.
@@ -19,6 +19,18 @@ export type StudentStatusKind = (typeof StudentStatusKind)[number];
 // manual record, or the student left alone).
 export const PickupValidation = ['STATION', 'CODE', 'MANUAL'] as const;
 export type PickupValidation = (typeof PickupValidation)[number];
+
+// The logged-in guardian's answer to "¿lo reconoces?" about a pickup (POST .../pickups/:pickupId/rectify).
+export interface PickupRecognition {
+    answer: 'CONFIRMED' | 'DISPUTED' | null; // null: not answered yet
+    recognized: boolean | null; // same as answer: true = CONFIRMED, false = DISPUTED
+    note: string | null;
+    answeredAt: string | null;
+    // Report sent to the school when disputed.
+    alert: { id: string; status: 'OPEN' | 'RESOLVED'; resolvedAt: string | null; schoolNote: string | null } | null;
+    canAnswer: boolean; // it is a tutor of the student and no report of it is open
+    canDispute: boolean; // canAnswer and the school has disputeButtonEnabled
+}
 
 // Response of GET /api/guardian-portal/students/:studentId/status.
 export interface StudentStatus {
@@ -44,6 +56,7 @@ export interface StudentStatus {
         occurredAt: string;
         time: string; // HH:mm (Lima)
         photoUrl: string | null;
+        recognition: PickupRecognition;
     } | null;
 }
 
@@ -62,6 +75,7 @@ export interface StudentStatusDetail {
     validationLabel: string;
     station: { id: string; name: string; code: string } | null;
     school: string;
+    recognition: PickupRecognition;
 }
 
 // Body of POST /api/guardian-portal/students/:studentId/pickups/:pickupId/rectify.
@@ -84,4 +98,76 @@ export interface PickupCodeCreated {
     recipientName: string;
     recipientDocument: string;
     expiresAt: string;
+}
+
+// Item of GET /api/guardian-portal/students/:studentId/pickup-codes (the code itself is never returned again).
+export interface PickupCodeItem {
+    id: string;
+    recipientName: string;
+    recipientDocumentTypeId: string;
+    recipientDocumentType: string | null;
+    recipientDocument: string;
+    requestedBy: { guardianId: string; name: string } | null;
+    createdByMe: boolean;
+    createdAt: string;
+    expiresAt: string;
+    status: CodeStatus; // a VALID code past expiresAt is returned as EXPIRED
+    usedAt: string | null;
+    pickupId: string | null; // pickup registered with the code
+    canRevoke: boolean;
+}
+
+// Item of GET /api/guardian-portal/notifications (the guardian's messages).
+export interface GuardianMessage {
+    id: string;
+    type: NotificationType;
+    title: string;
+    body: string;
+    student: { id: string; firstName: string; lastName: string };
+    pickupId: string | null;
+    attemptNumber: number;
+    sentAt: string;
+    delivered: boolean;
+    channel: string | null;
+    undeliveredReason: string | null;
+    withPhoto: boolean;
+    read: boolean;
+    openedAt: string | null;
+    response: string | null;
+    respondedAt: string | null;
+}
+
+// Item of GET /api/guardian-portal/students/:studentId/history.
+export interface PickupHistoryItem {
+    pickupId: string;
+    code: string;
+    date: string; // yyyy-mm-dd (Lima)
+    time: string; // HH:mm (Lima)
+    occurredAt: string;
+    status: PickupStatus;
+    pickedUpBy: string;
+    guardianId: string | null;
+    relationship: string | null;
+    method: ValidationMethod;
+    validation: PickupValidation;
+    validationLabel: string;
+    station: { id: string; name: string; code: string } | null;
+    photoUrl: string | null;
+    recognition: { answer: 'CONFIRMED' | 'DISPUTED' | null; answeredAt: string | null };
+}
+
+// Item of GET /api/guardian-portal/students/:studentId/unauthorized-attempts: a pickup the school DENIED.
+export interface UnauthorizedAttemptItem {
+    pickupId: string;
+    code: string;
+    date: string;
+    time: string;
+    occurredAt: string;
+    attemptedBy: string;
+    guardianId: string | null;
+    method: ValidationMethod;
+    validationLabel: string;
+    reason: string | null;
+    station: { id: string; name: string; code: string } | null;
+    photoUrl: string | null;
 }

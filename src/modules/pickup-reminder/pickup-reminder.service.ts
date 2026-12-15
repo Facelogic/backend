@@ -1,5 +1,6 @@
 import { QueryTypes, type Transaction } from "sequelize";
 import { Notification, Schedule, SchoolSettings, sequelize } from "../../db/models/index.ts";
+import { deliverMessages, PENDING_REASON, type MessageSource } from "../../helper/notification-message.helper.ts";
 import type { ScheduleInstance } from "../../interfaces/models/schedule.interface.ts";
 import { limaDayStart, limaIsoDate, limaTime } from "../../utils/date.util.ts";
 import { appliesOn, DEFAULT_PICKUP_TIME, toMinutes } from "../schedule/schedule.service.ts";
@@ -10,17 +11,18 @@ import { appliesOn, DEFAULT_PICKUP_TIME, toMinutes } from "../schedule/schedule.
 //   - then one every reminderIntervalMin, up to reminderRepeats more (1 + reminderRepeats reminders in all);
 //   - only while the school has reminderEnabled, and they stop as soon as the student is picked up.
 // Each reminder sent is stored as a "Notification" (type REMINDER, attemptNumber 1, 2, ...), which is what the next
-// runs count, so a restart doesn't send them again. Sending is a console.log for now (see sendReminder).
+// runs count, so a restart doesn't send them again. They are sent by Web Push once the transaction commits; the
+// result is saved in the same row (delivered / channel / undeliveredReason).
 
 // Defaults of "SchoolSettings", for schools without a settings row yet.
-const DEFAULT_SETTINGS = {
+export const DEFAULT_SETTINGS = {
     reminderEnabled: true,
     reminderMinutes: 30,
     reminderRepeats: 2,
     reminderIntervalMin: 30,
     pickupTime: DEFAULT_PICKUP_TIME,
 };
-type ReminderSettings = typeof DEFAULT_SETTINGS;
+export type ReminderSettings = typeof DEFAULT_SETTINGS;
 
 // Key of the transaction-level advisory lock that keeps two instances from sending the same reminder.
 const LOCK_KEY = 726_310_001;
@@ -51,7 +53,7 @@ const MINUTE_MS = 60 * 1000;
 // Small margin so a run a few seconds early doesn't push a repeat to the next minute.
 const INTERVAL_TOLERANCE_MS = 5 * 1000;
 
-const totalReminders = (settings: ReminderSettings) => 1 + Math.max(0, settings.reminderRepeats);
+export const totalReminders = (settings: ReminderSettings) => 1 + Math.max(0, settings.reminderRepeats);
 
 // Whether the student is owed a reminder at `now` (`minute`: its minute of the day in Lima): the first one once
 // firstReminderAt is reached; each repeat reminderIntervalMin after the previous one, up to totalReminders.
@@ -66,7 +68,7 @@ function isDue(student: PendingStudent, schedule: ScheduleInstance, settings: Re
 // (server.ts); safe to run concurrently from several instances (only one does the work at a time).
 export async function sendDueReminders(now = new Date()): Promise<number> {
     // Recorded inside the transaction, sent once it commits.
-    const outbox: [Reminder, Recipient][] = [];
+    const outbox: { guardianId: string; source: MessageSource }[] = [];
     const reminded = await sequelize.transaction(async (transaction) => {
         const [lock] = await sequelize.query<{ locked: boolean }>(
             'SELECT pg_try_advisory_xact_lock(:key) AS locked',
@@ -87,21 +89,34 @@ export async function sendDueReminders(now = new Date()): Promise<number> {
             // Without guardians that receive notifications there is no one to remind (nor a row to record it).
             if (!guardians.length) continue;
 
-            await Notification.bulkCreate(guardians.map((guardian) => ({
+            const rows = await Notification.bulkCreate(guardians.map((guardian) => ({
                 schoolId: reminder.student.schoolId,
                 studentId: reminder.student.studentId,
                 guardianId: guardian.id,
                 type: 'REMINDER' as const,
                 attemptNumber: reminder.attempt,
                 sentAt,
-                delivered: true,
-            })), { transaction });
-            guardians.forEach((guardian) => outbox.push([reminder, guardian]));
+                delivered: false,
+                undeliveredReason: PENDING_REASON,
+            })), { transaction, returning: true });
+            for (const row of rows) {
+                outbox.push({
+                    guardianId: row.guardianId,
+                    source: {
+                        id: row.id,
+                        type: 'REMINDER',
+                        attemptNumber: reminder.attempt,
+                        totalReminders: reminder.total,
+                        exitTime: reminder.schedule.endTime.slice(0, 5),
+                        student: { id: reminder.student.studentId, firstName: reminder.student.firstName, lastName: reminder.student.lastName },
+                    },
+                });
+            }
             reminded++;
         }
         return reminded;
     });
-    outbox.forEach(([reminder, guardian]) => sendReminder(reminder, guardian));
+    await deliverMessages(outbox);
     return reminded;
 }
 
@@ -198,12 +213,4 @@ async function recipientsOf(studentIds: string[], transaction: Transaction): Pro
         byStudent.set(studentId, [...(byStudent.get(studentId) ?? []), guardian]);
     }
     return byStudent;
-}
-
-// TODO: replace with the real channel (push / SMS / WhatsApp).
-function sendReminder({ student, schedule, attempt, total }: Reminder, guardian: Recipient): void {
-    console.log(
-        `[pickup-reminder] (${attempt}/${total}) ${guardian.name}${guardian.phone ? ` (${guardian.phone})` : ''}: ` +
-        `${student.firstName} ${student.lastName} aún no ha sido recogido(a); su salida fue a las ${schedule.endTime.slice(0, 5)}.`,
-    );
 }

@@ -64,3 +64,26 @@ export interface StudentListFilters extends PaginationQuery {
     classroomId?: unknown;
     schoolId?: unknown;
 }
+
+// Row of POST /api/students/bulk: a line of plantilla-alumnos.xlsx with its columns mapped (values as typed in the
+// sheet). row = its number in the sheet (optional, for the error messages).
+export interface StudentBulkRow {
+    row?: unknown;
+    firstName?: unknown; // Nombres
+    lastName?: unknown; // Apellidos
+    classroom?: unknown; // Aula (name)
+    classroomId?: unknown; // or the classroom id
+    birthDate?: unknown; // Fecha de nacimiento: 15/04/2018
+    address?: unknown; // Dirección
+    documentType?: unknown; // Tipo de documento: DNI, Pasaporte... (empty with a document: DNI)
+    documentTypeId?: unknown; // or its id
+    document?: unknown; // Documento (optional)
+    canLeaveAlone?: unknown; // Sale solo: Sí / No (empty: No)
+}
+
+export interface StudentBulkResult {
+    dryRun: boolean;
+    valid: number;
+    created: number;
+    ids: string[];
+}

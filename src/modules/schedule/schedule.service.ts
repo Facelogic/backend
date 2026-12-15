@@ -3,6 +3,7 @@ import { Classroom, Schedule, SchoolSettings, sequelize } from "../../db/models/
 import { CLASSROOM_STATUS_LABELS } from "../../interfaces/classroom.interface.ts";
 import { LEVEL_LABELS } from "../../helper/export.helper.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
+import { normalizeKey, parseBulkBody, SCHEDULE_COLUMNS, parseRows, parseSheetDate, parseSheetTime, parseSpanishDays } from "../../helper/bulk-import.helper.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import type { ScheduleAttributes, ScheduleInstance } from "../../interfaces/models/schedule.interface.ts";
 import {
@@ -106,11 +107,15 @@ export function toItem(schedule: ScheduleInstance, context?: ScheduleStatusConte
 const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
 
 // "TIME" columns come back from Postgres as "HH:MM:SS" strings, so times are handled as text.
-// Accepts "HH:MM" / "HH:MM:SS" or, for older clients, an ISO date-time (its UTC time is used).
+// Accepts "HH:MM" / "HH:MM:SS" (also "7:45", "1:30 pm" or an Excel time fraction, as typed in the import template) or,
+// for older clients, an ISO date-time (its UTC time is used).
 function parseTime(field: string, raw: unknown): string {
     const value = String(raw ?? '').trim();
     const match = TIME_PATTERN.exec(value);
     if (match) return `${match[1]}:${match[2]}:${match[3] ?? '00'}`;
+    if (typeof raw === 'number' || /^\d{1,2}:\d{2}(:\d{2})?(\s*[ap]\.?\s?m\.?)?$/i.test(value) || /^0?\.\d+$/.test(value)) {
+        return `${parseSheetTime(field, raw)}:00`;
+    }
 
     const date = new Date(value);
     if (!value || Number.isNaN(date.getTime())) throw new HttpError(400, `${field} debe ser una hora (HH:MM)`);
@@ -119,10 +124,21 @@ function parseTime(field: string, raw: unknown): string {
 
 const isBlank = (value: unknown) => value === undefined || value === null || String(value).trim() === '';
 
+// The enum value or its Spanish name (as in the import template): Inicial, Primaria, Secundaria, Todos.
+const LEVEL_ALIASES: Record<string, LevelType> = {
+    inicial: 'PRESCHOOL',
+    primaria: 'PRIMARY',
+    secundaria: 'SECONDARY',
+    todos: ALL_LEVELS,
+    'todos los niveles': ALL_LEVELS,
+};
+
 function parseLevel(value: unknown): LevelType {
     const text = String(value ?? '').trim().toUpperCase();
-    const level = (text === 'TODOS' ? ALL_LEVELS : text) as LevelType;
-    if (!LevelType.includes(level)) throw new HttpError(400, `level debe ser uno de ${LevelType.join(', ')}`);
+    const level = (LEVEL_ALIASES[normalizeKey(value)] ?? text) as LevelType;
+    if (!LevelType.includes(level)) {
+        throw new HttpError(400, `level debe ser Inicial, Primaria, Secundaria o Todos (${LevelType.join(', ')})`);
+    }
     return level;
 }
 
@@ -135,8 +151,13 @@ function parseStatus(value: unknown): number {
 }
 
 // Days of the week -> ISO weekdays (1 = Monday ... 7 = Sunday), sorted and without repeats.
-// Accepts an array (or a comma-separated text) of names (MONDAY ... SUNDAY, case-insensitive) or numbers 1-7.
+// Accepts an array (or a comma-separated text) of names (MONDAY ... SUNDAY, case-insensitive) or numbers 1-7, or a
+// text in Spanish as in the import template ("Lunes a viernes", "Lu, Mi, Vi", "Sábado", "Todos").
 function parseDays(value: unknown): number[] {
+    if (!Array.isArray(value)) {
+        const spanish = parseSpanishDays(value);
+        if (spanish) return spanish;
+    }
     const items = Array.isArray(value) ? value : String(value ?? '').split(',');
     const days = new Set<number>();
     for (const item of items) {
@@ -153,11 +174,15 @@ function parseDays(value: unknown): number[] {
     return [...days].sort((a, b) => a - b);
 }
 
-// "yyyy-mm-dd" (a real day).
+// "yyyy-mm-dd" (a real day); also "dd/mm/yyyy" as typed in the import template.
 function parseDate(field: string, value: unknown): string {
     const text = String(value ?? '').trim();
-    if (!limaDayStart(text)) throw new HttpError(400, `${field} debe ser una fecha (yyyy-mm-dd)`);
-    return text;
+    if (limaDayStart(text)) return text;
+    try {
+        return parseSheetDate(field, value);
+    } catch {
+        throw new HttpError(400, `${field} debe ser una fecha (yyyy-mm-dd o dd/mm/yyyy)`);
+    }
 }
 
 // ISO weekday (1 = Monday ... 7 = Sunday) of a "yyyy-mm-dd" day.
@@ -220,7 +245,10 @@ function parseInput(input: Partial<ScheduleInput>): ScheduleChanges {
     if (input.schoolId !== undefined) changes.schoolId = input.schoolId as string;
     if (input.startTime !== undefined) changes.startTime = parseTime('startTime', input.startTime);
     if (input.endTime !== undefined) changes.endTime = parseTime('endTime', input.endTime);
-    if (input.days !== undefined && input.days !== null) changes.days = parseDays(input.days);
+    // Empty days (e.g. a blank cell of the import template) keep the default: Monday to Friday.
+    if (input.days !== undefined && input.days !== null && !(typeof input.days === 'string' && !input.days.trim())) {
+        changes.days = parseDays(input.days);
+    }
 
     const type = parseType(input.type);
     if (type === 'PERMANENT') {
@@ -388,27 +416,47 @@ export async function create(input: ScheduleInput, currentUser?: UserInstance, t
     return toItem(schedule, await statusContext(schedule.schoolId, transaction));
 }
 
-// Creates the schedules (without classrooms: they are linked from the classroom, see classroomService).
+// Creates the schedules (without classrooms: they are linked from the classroom, see classroomService), all or
+// none: every row is checked first and, if any is wrong, a 400 lists the errors of each row ({ row, message }).
 // With currentUser (API calls) an APP_ADMIN can only create schedules for its own school; without it (school
 // creation) each item must carry its schoolId.
 export async function bulkCreate(inputs: unknown, transaction?: Transaction, currentUser?: UserInstance): Promise<ScheduleItem[]> {
     if (!Array.isArray(inputs)) {
         throw new HttpError(400, 'El cuerpo debe ser un arreglo');
     }
-
-    const changes = inputs.map((input) => {
+    const rows = inputs.map((input, index) => {
         if (input === null || typeof input !== 'object' || Array.isArray(input)) {
             throw new HttpError(400, 'Cada horario debe ser un objeto');
         }
-        return parseCreateInput(input as ScheduleInput, currentUser);
+        const row = Number((input as { row?: unknown }).row);
+        return { row: Number.isInteger(row) && row > 0 ? row : index + 2, data: input as ScheduleInput };
     });
+    const changes = await parseRows(rows, (input) => parseCreateInput(input, currentUser));
+    return insertSchedules(changes, transaction);
+}
 
+async function insertSchedules(changes: ScheduleChanges[], transaction?: Transaction): Promise<ScheduleItem[]> {
     const schedules = await Schedule.bulkCreate(changes, { transaction }).catch(handleWriteError);
     const schoolIds = [...new Set(schedules.map((schedule) => schedule.schoolId))];
     const contexts = new Map(await Promise.all(
         schoolIds.map(async (schoolId) => [schoolId, await statusContext(schoolId, transaction)] as const),
     ));
     return schedules.map((schedule) => toItem(schedule, contexts.get(schedule.schoolId)));
+}
+
+// POST /api/schedules/bulk. Body: an array of schedules, or { schoolId?, dryRun?, rows: [...] } with the rows of the
+// import template (plantilla-horarios.xlsx) mapped to level, startTime, endTime, days, startDate, endDate:
+//   Nivel "Inicial" / "Primaria" / "Secundaria" / "Todos"; Entrada / Salida "07:45"; Días "Lunes a viernes",
+//   "Lu, Mi, Vi", "Sábado", "Todos" (empty: Monday to Friday); Desde / Hasta "15/12/2026" (empty: permanent;
+//   Hasta empty: one day). A schoolId at the top applies to every row (SUPERADMIN). With dryRun only validates.
+export async function bulkImport(body: unknown, query: { dryRun?: unknown }, currentUser?: UserInstance) {
+    if (!currentUser) throw new HttpError(401, 'No autenticado');
+    const { schoolId, dryRun, rows } = parseBulkBody<ScheduleInput>(body, query);
+    const changes = await parseRows(rows, (input) =>
+        parseCreateInput({ ...input, schoolId: input.schoolId ?? schoolId }, currentUser), SCHEDULE_COLUMNS);
+    if (dryRun) return { dryRun: true, valid: changes.length, created: 0, items: [] as ScheduleItem[] };
+    const items = await sequelize.transaction((transaction) => insertSchedules(changes, transaction));
+    return { dryRun: false, valid: changes.length, created: items.length, items };
 }
 
 // Loads a schedule the session user can manage: APP_ADMIN only those of its school (others answer 404).

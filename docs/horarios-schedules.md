@@ -235,8 +235,51 @@ Mismo body que el endpoint de crear, pero como **arreglo**. Se crean **todos o n
 | Código | Cuándo |
 |---|---|
 | `201` | `data`: `ScheduleItem[]` |
-| `400` | El body no es un arreglo o algún horario es inválido. En ese caso no se crea ninguno. |
+| `400` | El body no es un arreglo o algún horario es inválido. En ese caso no se crea ninguno, y `errors` lista cada fila con error (`{ row, message }`). |
 | `401` / `403` | Sin autenticación o rol sin permiso |
+
+#### Importación desde `plantilla-horarios.xlsx`
+
+El mismo endpoint acepta las filas de la plantilla. El front lee el archivo y envía cada fila con sus columnas mapeadas,
+con los valores tal como están en la hoja:
+
+| Columna | Campo | Valores |
+|---|---|---|
+| Nivel | `level` | Inicial, Primaria, Secundaria o Todos (también los valores de la API). |
+| Entrada | `startTime` | `07:45`, `7:45`, `1:30 pm` o la fracción de hora de Excel. |
+| Salida | `endTime` | Igual; posterior a la entrada. |
+| Días | `days` | `Lunes a viernes`, `Lu, Mi, Vi`, `Lunes y miércoles`, `Lu-Vi`, `Sábado`, `Todos`. Vacío: lunes a viernes. |
+| Desde | `startDate` | `19/12/2026` (o `2026-12-19`). Vacío: horario permanente. |
+| Hasta | `endDate` | Vacío: solo el día de Desde. |
+
+```json
+{
+  "schoolId": "…",
+  "dryRun": false,
+  "rows": [
+    { "row": 2, "level": "Inicial", "startTime": "08:00", "endTime": "12:30", "days": "Lunes a viernes" },
+    { "row": 5, "level": "Todos", "startTime": "08:00", "endTime": "12:00", "days": "Sábado", "startDate": "19/12/2026" }
+  ]
+}
+```
+
+- `schoolId` solo lo usa el SUPERADMIN. `row` (opcional) es el número de fila en la hoja; sin él se usa la posición + 2.
+- `dryRun: true` (o `?dryRun=true`) solo valida: responde `200 { dryRun: true, valid, created: 0, items: [] }`.
+- Si todo es correcto: `201 { dryRun: false, valid, created, items }`.
+- Con errores, `400` con todas las filas que fallaron, usando los nombres de columna de la plantilla:
+
+```json
+{
+  "error": "2 filas con errores; no se importó ninguna",
+  "errors": [
+    { "row": 3, "message": "Entrada debe ser anterior a Salida" },
+    { "row": 4, "message": "Nivel debe ser Inicial, Primaria, Secundaria o Todos (PRESCHOOL, PRIMARY, SECONDARY, ALL)" }
+  ]
+}
+```
+
+Además, todos los endpoints de horarios aceptan ahora esos mismos formatos (niveles en español, días en texto y
+fechas `dd/mm/aaaa`).
 
 ---
 

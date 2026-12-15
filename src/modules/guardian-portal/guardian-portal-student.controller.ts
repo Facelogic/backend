@@ -32,3 +32,13 @@ export async function saveGuardianEnrollment(req: Request<StudentParams & { guar
     const data = await studentService.saveGuardianEnrollment(req.params.studentId, req.params.guardianId, req.body ?? {}, req.user);
     res.status(data.created ? 201 : 200).json({ status: true, data });
 }
+
+export async function listPickupCodes(req: Request<StudentParams>, res: Response) {
+    const data = await studentService.listPickupCodes(req.params.studentId, req.query, req.user);
+    res.status(200).json({ status: true, data });
+}
+
+export async function revokePickupCode(req: Request<StudentParams & { codeId: string }>, res: Response) {
+    const data = await studentService.revokePickupCode(req.params.studentId, req.params.codeId, req.user);
+    res.status(200).json({ status: true, data });
+}

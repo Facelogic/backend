@@ -25,9 +25,16 @@ export async function create(req: Request, res: Response) {
     res.status(201).json({ status: true, data: schedule });
 }
 
+// An array (as before: data is the list of schedules created) or { rows, schoolId?, dryRun? } from the import
+// template (data: { dryRun, valid, created, items }).
 export async function bulkCreate(req: Request, res: Response) {
-    const schedules = await scheduleService.bulkCreate(req.body, undefined, req.user);
-    res.status(201).json({ status: true, data: schedules });
+    if (Array.isArray(req.body) && req.query.dryRun === undefined) {
+        const schedules = await scheduleService.bulkCreate(req.body, undefined, req.user);
+        res.status(201).json({ status: true, data: schedules });
+        return;
+    }
+    const data = await scheduleService.bulkImport(req.body, req.query, req.user);
+    res.status(data.dryRun ? 200 : 201).json({ status: true, data });
 }
 
 export async function update(req: Request<{ id: string }>, res: Response) {

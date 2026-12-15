@@ -1,11 +1,19 @@
 import crypto from "node:crypto";
 import { col, fn, ForeignKeyConstraintError, Op, UniqueConstraintError, where as sqlWhere, type WhereOptions } from "sequelize";
 import { ClassroomStatus } from "../../constants/classroom-status.ts";
-import { Classroom, DocumentType, School, Student } from "../../db/models/index.ts";
+import { Classroom, DocumentType, School, sequelize, Student } from "../../db/models/index.ts";
+import { bulkError, collectRows, normalizeKey, STUDENT_COLUMNS, parseBulkBody, parseSheetDate, parseYesNo } from "../../helper/bulk-import.helper.ts";
 import { dateOrEmpty, LEVEL_LABELS, textOrEmpty, yesNo, type ExportRow } from "../../helper/export.helper.ts";
 import type { StudentAttributes, StudentCreationAttributes, StudentInstance } from "../../interfaces/models/student.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
-import type { StudentDetail, StudentInput, StudentListFilters, StudentListItem } from "../../interfaces/student.interface.ts";
+import type {
+    StudentBulkResult,
+    StudentBulkRow,
+    StudentDetail,
+    StudentInput,
+    StudentListFilters,
+    StudentListItem,
+} from "../../interfaces/student.interface.ts";
 import { formattedDate, limaIsoDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { parsePagination, toPaginated, type Paginated } from "../../utils/pagination.util.ts";
@@ -323,4 +331,113 @@ export async function remove(id: string, currentUser?: UserInstance): Promise<vo
     if (!currentUser) throw new HttpError(401, 'No autenticado');
     const student = await findManageable(id, currentUser);
     await student.update({ active: false });
+}
+
+// ---- Bulk import (plantilla-alumnos.xlsx)
+
+// POST /api/students/bulk. Body: { schoolId? (SUPERADMIN), dryRun?, rows: [...] } (or just the array of rows); each
+// row is a line of the template with its columns mapped:
+//   Nombres -> firstName · Apellidos -> lastName · Aula -> classroom (its name, as in the Aulas sheet; or classroomId)
+//   Fecha de nacimiento -> birthDate ("15/04/2018") · Dirección -> address
+//   Tipo de documento -> documentType (DNI, Pasaporte...; or documentTypeId; empty with a document: DNI)
+//   Documento -> document (optional) · Sale solo -> canLeaveAlone ("Sí" / "No"; empty: No)
+// All or nothing: every row is checked (also documents repeated in the file or already in the school, and the
+// classrooms' capacity) and if any is wrong nothing is created: 400 with errors [{ row, message }].
+// With dryRun only validates.
+export async function bulkCreate(body: unknown, query: { dryRun?: unknown }, currentUser?: UserInstance): Promise<StudentBulkResult> {
+    if (!currentUser) throw new HttpError(401, 'No autenticado');
+    const { schoolId: requestedSchoolId, dryRun, rows } = parseBulkBody<StudentBulkRow>(body, query);
+    const schoolId = resolveSchoolId(currentUser, requestedSchoolId);
+
+    const [classrooms, documentTypes] = await Promise.all([
+        Classroom.findAll({ where: { schoolId }, attributes: ['id', 'name', 'level', 'status', 'capacity'] }),
+        DocumentType.findAll({ attributes: ['id', 'name', 'size'] }),
+    ]);
+    const classroomByName = new Map(classrooms.map((c) => [normalizeKey(c.name), c]));
+    const classroomById = new Map(classrooms.map((c) => [c.id, c]));
+    const typeByName = new Map(documentTypes.map((t) => [normalizeKey(t.name), t]));
+    const typeById = new Map(documentTypes.map((t) => [t.id, t]));
+    const defaultType = typeByName.get('dni') ?? null;
+    const typeNames = documentTypes.map((t) => t.name).join(', ');
+
+    const { items, errors } = await collectRows(rows, (row) => {
+        const classroomText = String(row.classroom ?? '').trim();
+        const classroomId = String(row.classroomId ?? '').trim();
+        const classroom = classroomId ? classroomById.get(classroomId) : classroomByName.get(normalizeKey(classroomText));
+        if (!classroomId && !classroomText) throw new HttpError(400, 'Aula es obligatoria');
+        if (!classroom) throw new HttpError(400, `Aula "${classroomText || classroomId}" no encontrada en el colegio`);
+        if (classroom.status !== ClassroomStatus.ENABLED) throw new HttpError(400, `El aula ${classroom.name} está inhabilitada`);
+
+        const document = String(row.document ?? '').trim().replace(/\s+/g, '') || null;
+        let documentTypeId: string | null = null;
+        if (document) {
+            const typeText = String(row.documentType ?? '').trim();
+            const type = row.documentTypeId
+                ? typeById.get(String(row.documentTypeId).trim())
+                : typeText ? typeByName.get(normalizeKey(typeText)) : defaultType;
+            if (!type) throw new HttpError(400, `Tipo de documento "${typeText || row.documentTypeId}" no válido (${typeNames})`);
+            if (document.length !== type.size) throw new HttpError(400, `${type.name} debe tener ${type.size} caracteres`);
+            documentTypeId = type.id;
+        }
+
+        if (row.birthDate === undefined || row.birthDate === null || String(row.birthDate).trim() === '') {
+            throw new HttpError(400, 'Fecha de nacimiento es obligatoria');
+        }
+        const changes = parseInput({
+            firstName: row.firstName,
+            lastName: row.lastName,
+            address: row.address,
+            birthDate: parseSheetDate('Fecha de nacimiento', row.birthDate),
+            classroomId: classroom.id,
+            canLeaveAlone: parseYesNo('Sale solo', row.canLeaveAlone),
+        }, false);
+        return { ...changes, schoolId, level: classroom.level, document, documentTypeId } as StudentChanges;
+    }, STUDENT_COLUMNS);
+
+    // Across rows (the valid ones): documents repeated in the file or already registered in the school, and the
+    // classrooms' capacity.
+    const documents = items.flatMap(({ value }) => (value.document ? [value.document] : []));
+    const existing = documents.length
+        ? new Set((await Student.findAll({ where: { schoolId, document: documents }, attributes: ['document'] })).map((st) => st.document))
+        : new Set<string | null>();
+    const seen = new Map<string, number>();
+    for (const { row, value } of items) {
+        if (!value.document) continue;
+        if (existing.has(value.document)) errors.push({ row, message: `El documento ${value.document} ya está registrado en el colegio` });
+        else if (seen.has(value.document)) errors.push({ row, message: `El documento ${value.document} se repite (fila ${seen.get(value.document)})` });
+        else seen.set(value.document, row);
+    }
+
+    const rowsByClassroom = new Map<string, number[]>();
+    for (const { row, value } of items) rowsByClassroom.set(value.classroomId!, [...(rowsByClassroom.get(value.classroomId!) ?? []), row]);
+    for (const [classroomId, classroomRows] of rowsByClassroom) {
+        const classroom = classroomById.get(classroomId)!;
+        if (classroom.capacity === null) continue;
+        const current = await Student.count({ where: { classroomId, active: true } });
+        if (current + classroomRows.length > classroom.capacity) {
+            errors.push({
+                row: classroomRows[0]!,
+                message: `El aula ${classroom.name} tiene ${current} alumno(s) y capacidad ${classroom.capacity}: ` +
+                    `no caben ${classroomRows.length} más (filas ${classroomRows.join(', ')})`,
+            });
+        }
+    }
+    if (errors.length) throw bulkError(errors.sort((a, b) => a.row - b.row));
+    const parsed = items.map((item) => item.value);
+    if (dryRun) return { dryRun: true, valid: parsed.length, created: 0, ids: [] };
+
+    // Retry on the (very unlikely) badge code collision.
+    for (let attempt = 0; ; attempt++) {
+        try {
+            const students = await sequelize.transaction((transaction) => Student.bulkCreate(
+                parsed.map((data) => ({ ...data, badgeCode: generateBadgeCode() }) as StudentCreationAttributes),
+                { transaction },
+            ));
+            return { dryRun: false, valid: parsed.length, created: students.length, ids: students.map((st) => st.id) };
+        } catch (err) {
+            const badgeClash = err instanceof UniqueConstraintError && err.errors.some((e) => e.path === 'badgeCode');
+            if (badgeClash && attempt < 3) continue;
+            handleWriteError(err);
+        }
+    }
 }

@@ -15,6 +15,7 @@ import {
     Student,
     sequelize,
 } from "../../db/models/index.ts";
+import { deliverMessages, PENDING_REASON, type MessageSource } from "../../helper/notification-message.helper.ts";
 import { consumePickupCode, findUsablePickupCode } from "../../helper/pickup-code.helper.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import { kindFor } from "../../helper/media.helper.ts";
@@ -177,7 +178,8 @@ export async function createFromStation(
 // Records a pickup (exit) of a student.
 // Required: studentId, method (and schoolId for SUPERADMIN). pickedUpBy defaults to the guardian's name
 // (or "Salió solo" for UNACCOMPANIED). Photo: a multipart `photo` file or `mediaId` (image uploaded via /api/media).
-// With guardianNotified = true an EXIT notification is recorded for every guardian that receives notifications.
+// With guardianNotified = true every guardian that receives notifications is notified (Web Push, after the commit) and
+// the message is recorded in "Notification": EXIT, or UNAUTHORIZED_ALERT for a DENIED pickup.
 async function record(
     input: PickupInput,
     photoFile: PickupPhotoFile | null,
@@ -290,8 +292,10 @@ async function record(
         photo = { storageKey, uploaded: true };
     }
 
+    // Messages recorded with the pickup, sent once it commits.
+    const outbox: { guardianId: string; source: MessageSource }[] = [];
     try {
-        return await sequelize.transaction(async (transaction) => {
+        const created = await sequelize.transaction(async (transaction) => {
             if (pickupCodeId) await consumePickupCode(pickupCodeId, transaction);
             const code = await nextCode(occurredAt, transaction);
             await Pickup.create({
@@ -329,20 +333,30 @@ async function record(
             if (uniqueRecipients.length) {
                 const sentAt = new Date();
                 const showsPhoto = settings?.notificationShowsPhoto ?? true;
-                await Notification.bulkCreate(uniqueRecipients.map((a) => ({
+                const type = status === 'DENIED' ? 'UNAUTHORIZED_ALERT' as const : 'EXIT' as const;
+                const rows = await Notification.bulkCreate(uniqueRecipients.map((a) => ({
                     schoolId,
                     studentId,
                     guardianId: a.guardianId,
-                    type: 'EXIT' as const,
+                    type,
                     pickupId,
                     sentAt,
-                    delivered: true,
+                    delivered: false,
+                    undeliveredReason: PENDING_REASON,
                     withPhoto: Boolean(photo) && showsPhoto && pickerAllowsPhoto && (a.guardian?.receivesPhotos ?? false),
-                })), { transaction });
+                })), { transaction, returning: true });
+                const pickupData = { id: pickupId, pickedUpBy, occurredAt };
+                const studentData = { id: student.id, firstName: student.firstName, lastName: student.lastName };
+                rows.forEach((row) => outbox.push({
+                    guardianId: row.guardianId,
+                    source: { id: row.id, type, attemptNumber: 1, student: studentData, pickup: pickupData },
+                }));
             }
 
             return { id: pickupId, code, photoType: photo ? photoType : null, notifiedGuardians: uniqueRecipients.length, ...saved };
         });
+        await deliverMessages(outbox);
+        return created;
     } catch (err) {
         if (photo?.uploaded) await storage.remove(photo.storageKey).catch(() => undefined);
         if (err instanceof HttpError) throw err;

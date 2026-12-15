@@ -22,6 +22,7 @@ export default function defineNotification(sequelize: Sequelize) {
       openedAt: DataTypes.DATE(3),
       response: DataTypes.STRING(200),
       respondedAt: DataTypes.DATE(3),
+      channel: DataTypes.STRING(20),
     },
     { tableName: 'Notification', timestamps: false },
   );

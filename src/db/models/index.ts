@@ -20,10 +20,13 @@ import defineLevelSchedule from './level-schedule.ts';
 import defineMenuRole from './menu-role.ts';
 import defineMenu from './menu.ts';
 import defineNotification from './notification.ts';
+import definePasswordReset from './password-reset.ts';
 import definePickupCode from './pickup-code.ts';
 import definePickupCounter from './pickup-counter.ts';
 import definePickupPhoto from './pickup-photo.ts';
+import definePickupReview from './pickup-review.ts';
 import definePickup from './pickup.ts';
+import definePushSubscription from './push-subscription.ts';
 import defineReportDownload from './report-download.ts';
 import defineRole from './role.ts';
 import defineSchoolSettings from './school-settings.ts';
@@ -74,6 +77,9 @@ const models = {
   Notification: defineNotification(sequelize),
   Alert: defineAlert(sequelize),
   PickupCode: definePickupCode(sequelize),
+  PickupReview: definePickupReview(sequelize),
+  PushSubscription: definePushSubscription(sequelize),
+  PasswordReset: definePasswordReset(sequelize),
   FaceParameters: defineFaceParameters(sequelize),
   ReportDownload: defineReportDownload(sequelize),
   AuditLog: defineAuditLog(sequelize),
@@ -116,6 +122,9 @@ export const {
   Notification,
   Alert,
   PickupCode,
+  PickupReview,
+  PushSubscription,
+  PasswordReset,
   FaceParameters,
   ReportDownload,
   AuditLog,
