@@ -11,7 +11,7 @@ export interface PortalStudent {
 }
 
 // IN_SCHOOL "En colegio" · PENDING_PICKUP "Por recoger" · PICKED_UP "Recogido" · OUT_OF_SCHEDULE "Fuera de horario"
-// (before its entry time or on a day without classes).
+// (no arrival registered today). IN_SCHOOL and PENDING_PICKUP need an arrival registered today.
 export const StudentStatusKind = ['IN_SCHOOL', 'PENDING_PICKUP', 'PICKED_UP', 'OUT_OF_SCHEDULE'] as const;
 export type StudentStatusKind = (typeof StudentStatusKind)[number];
 

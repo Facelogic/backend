@@ -65,7 +65,7 @@ const MAX_SEARCH_RESULTS = 20;
 
 // GET /api/guardians/search?document=4567&schoolId=. Guardians (tutors / authorized adults) whose document starts with
 // the digits sent (at least 3; spaces ignored), of the user's school (SUPERADMIN: of schoolId, or of every school).
-// Only id, name, document and document type; at most 20, ordered by document.
+// Only id, name, document, document type, email and phone; at most 20, ordered by document.
 export async function search(filters: { document?: unknown; schoolId?: unknown }, currentUser?: UserInstance): Promise<GuardianSearchItem[]> {
     if (!currentUser) throw new HttpError(401, 'No autenticado');
     const document = normalizeDocument(filters.document);
@@ -85,7 +85,7 @@ export async function search(filters: { document?: unknown; schoolId?: unknown }
     const prefix = document.replace(/[\\%_]/g, (c) => `\\${c}`);
     const guardians = await Guardian.findAll({
         where: { document: { [Op.like]: `${prefix}%` }, ...(schoolId && { schoolId }) },
-        attributes: ['id', 'name', 'document', 'documentTypeId'],
+        attributes: ['id', 'name', 'document', 'documentTypeId', 'email', 'phone'],
         include: [{ model: DocumentType, as: 'documentType', attributes: ['name'] }],
         order: [['document', 'ASC'], ['name', 'ASC']],
         limit: MAX_SEARCH_RESULTS,
@@ -96,5 +96,7 @@ export async function search(filters: { document?: unknown; schoolId?: unknown }
         document: guardian.document,
         documentTypeId: guardian.documentTypeId,
         documentType: guardian.documentType?.name ?? null,
+        email: guardian.email,
+        phone: guardian.phone,
     }));
 }

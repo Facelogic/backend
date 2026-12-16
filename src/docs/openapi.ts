@@ -969,9 +969,9 @@ const openapi = {
             enum: ['IN_SCHOOL', 'PENDING_PICKUP', 'PICKED_UP', 'OUT_OF_SCHEDULE'],
             description:
               '- `PICKED_UP` (Recogido): ya fue recogido hoy.\n' +
-              '- `PENDING_PICKUP` (Por recoger): ya pasó la hora de salida y aún no lo recogen.\n' +
-              '- `IN_SCHOOL` (En colegio): entre la hora de entrada (o su llegada, si fue antes) y la de salida.\n' +
-              '- `OUT_OF_SCHEDULE` (Fuera de horario): antes de la hora de entrada, o un día sin clases.',
+              '- `PENDING_PICKUP` (Por recoger): se registró su ingreso hoy, ya pasó la hora de salida y aún no lo recogen.\n' +
+              '- `IN_SCHOOL` (En colegio): se registró su ingreso hoy y aún no es la hora de salida.\n' +
+              '- `OUT_OF_SCHEDULE` (Fuera de horario): hoy no se registró su ingreso (a cualquier hora, haya clases o no).',
           },
           statusLabel: { type: 'string', example: 'En colegio' },
           pickupPersons: {
@@ -3613,6 +3613,8 @@ const openapi = {
                 document: { type: 'string', example: '45678912' },
                 documentTypeId: { type: 'string', format: 'uuid' },
                 documentType: nullableString({ example: 'DNI' }),
+                email: nullableString({ format: 'email', example: 'maria.torres@correo.com' }),
+                phone: nullableString({ example: '987654321' }),
               },
             },
           }),
@@ -4637,8 +4639,9 @@ const openapi = {
     '/api/document-types': {
       get: {
         tags: ['Document Types'],
-        summary: 'Listar tipos de documento',
-        security: bearer,
+        summary: 'Listar tipos de documento (panel y portal de padres)',
+        description: 'También acepta la sesión del portal de padres (cookie `guardian_session`).',
+        security: [...bearer, ...guardianBearer],
         responses: {
           200: ok('Tipos de documento ordenados por nombre', { type: 'array', items: ref('DocumentTypeItem') }),
           401: unauthorized,

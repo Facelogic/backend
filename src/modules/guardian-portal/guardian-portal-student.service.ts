@@ -188,8 +188,8 @@ async function recognitionOf(pickup: PickupInstance, guardian: GuardianInstance,
 }
 
 // GET /api/guardian-portal/students/:studentId/status (any guardian currently linked to the student).
-// PICKED_UP once picked up today; otherwise, on a day with classes, IN_SCHOOL from the entry time (or its arrival, if
-// earlier) until the exit time and PENDING_PICKUP after it; OUT_OF_SCHEDULE before the entry time or without classes.
+// PICKED_UP once picked up today; otherwise only an arrival registered today puts the student in school: IN_SCHOOL
+// until the exit time and PENDING_PICKUP after it. Without an arrival (whatever the time), OUT_OF_SCHEDULE.
 export async function getStatus(studentId: string, user?: UserInstance): Promise<StudentStatus> {
     const { guardian, authorization, student } = await findLink(studentId, user, { tutorOnly: false });
     const now = new Date();
@@ -221,10 +221,9 @@ export async function getStatus(studentId: string, user?: UserInstance): Promise
     let status: StudentStatusKind;
     const time = limaTime(now);
     if (pickup) status = 'PICKED_UP';
-    else if (!schedule) status = 'OUT_OF_SCHEDULE';
-    else if (time >= schedule.exitTime) status = 'PENDING_PICKUP';
-    else if (time >= schedule.entryTime || arrival) status = 'IN_SCHOOL';
-    else status = 'OUT_OF_SCHEDULE';
+    else if (!arrival) status = 'OUT_OF_SCHEDULE';
+    else if (schedule && time >= schedule.exitTime) status = 'PENDING_PICKUP';
+    else status = 'IN_SCHOOL';
 
     return {
         student: studentData(student),

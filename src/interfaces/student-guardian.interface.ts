@@ -117,4 +117,6 @@ export interface GuardianSearchItem {
     document: string;
     documentTypeId: string;
     documentType: string | null;
+    email: string | null;
+    phone: string | null;
 }
