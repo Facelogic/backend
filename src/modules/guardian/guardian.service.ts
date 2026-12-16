@@ -1,8 +1,10 @@
-import { Guardian, sequelize } from "../../db/models/index.ts";
+import { Op } from "sequelize";
+import { DocumentType, Guardian, sequelize } from "../../db/models/index.ts";
 import {
     checkGuardianDocument,
     guardianConflict,
     issueGuardianInvitation,
+    normalizeDocument,
     parseGuardianChanges,
     saveGuardianChanges,
     trySendGuardianInvitation,
@@ -10,7 +12,7 @@ import {
 import { isSuperadmin } from "../../helper/school-scope.helper.ts";
 import type { GuardianInstance } from "../../interfaces/models/guardian.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
-import type { GuardianUpdateInput } from "../../interfaces/student-guardian.interface.ts";
+import type { GuardianSearchItem, GuardianUpdateInput } from "../../interfaces/student-guardian.interface.ts";
 import HttpError from "../../utils/http-error.ts";
 import { isUuid } from "../../utils/text.util.ts";
 
@@ -56,4 +58,43 @@ export async function resendInvitation(id: string, currentUser?: UserInstance): 
         throw new HttpError(502, 'No se pudo enviar el correo de invitación');
     }
     return { expiresAt: guardian.invitationExpiresAt!.toISOString() };
+}
+
+const MIN_SEARCH_LENGTH = 3;
+const MAX_SEARCH_RESULTS = 20;
+
+// GET /api/guardians/search?document=4567&schoolId=. Guardians (tutors / authorized adults) whose document starts with
+// the digits sent (at least 3; spaces ignored), of the user's school (SUPERADMIN: of schoolId, or of every school).
+// Only id, name, document and document type; at most 20, ordered by document.
+export async function search(filters: { document?: unknown; schoolId?: unknown }, currentUser?: UserInstance): Promise<GuardianSearchItem[]> {
+    if (!currentUser) throw new HttpError(401, 'No autenticado');
+    const document = normalizeDocument(filters.document);
+    if (document.length < MIN_SEARCH_LENGTH) throw new HttpError(400, `document debe tener al menos ${MIN_SEARCH_LENGTH} caracteres`);
+    if (document.length > 12) throw new HttpError(400, 'document debe tener como máximo 12 caracteres');
+
+    let schoolId: string | null;
+    if (isSuperadmin(currentUser)) {
+        schoolId = String(filters.schoolId ?? '').trim() || null;
+        if (schoolId && !isUuid(schoolId)) throw new HttpError(400, 'schoolId inválido');
+    } else {
+        if (!currentUser.schoolId) throw new HttpError(403, 'La cuenta no tiene un colegio asignado');
+        schoolId = currentUser.schoolId;
+    }
+
+    // Escape LIKE wildcards: the document is matched literally.
+    const prefix = document.replace(/[\\%_]/g, (c) => `\\${c}`);
+    const guardians = await Guardian.findAll({
+        where: { document: { [Op.like]: `${prefix}%` }, ...(schoolId && { schoolId }) },
+        attributes: ['id', 'name', 'document', 'documentTypeId'],
+        include: [{ model: DocumentType, as: 'documentType', attributes: ['name'] }],
+        order: [['document', 'ASC'], ['name', 'ASC']],
+        limit: MAX_SEARCH_RESULTS,
+    });
+    return guardians.map((guardian) => ({
+        id: guardian.id,
+        name: guardian.name,
+        document: guardian.document,
+        documentTypeId: guardian.documentTypeId,
+        documentType: guardian.documentType?.name ?? null,
+    }));
 }

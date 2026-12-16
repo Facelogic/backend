@@ -8,6 +8,7 @@ const router = Router();
 // APP_ADMIN only its own (enforced in the service).
 router.use(authenticate, authorize('SUPERADMIN', 'APP_ADMIN'));
 
+router.get('/search', controller.search); // ?document=4567 (prefix, at least 3 characters)
 router.put('/:id', controller.update);
 router.post('/:id/invitation', controller.resendInvitation);
 

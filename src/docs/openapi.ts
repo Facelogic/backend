@@ -3589,6 +3589,39 @@ const openapi = {
     },
 
     // ---- Guardians (admin)
+    '/api/guardians/search': {
+      get: {
+        tags: ['Guardians'],
+        summary: 'Buscar padres de familia por número de documento (SUPERADMIN / APP_ADMIN)',
+        description:
+          'Tutores y adultos autorizados cuyo documento **empieza** con el texto enviado (mínimo 3 caracteres; se ignoran espacios). ' +
+          'APP_ADMIN busca en su colegio; SUPERADMIN en el `schoolId` enviado o en todos. Máximo 20, ordenados por documento. ' +
+          '`name` es el nombre completo (nombres y apellidos están en una sola columna).',
+        security: bearer,
+        parameters: [
+          { name: 'document', in: 'query', required: true, schema: { type: 'string', minLength: 3, maxLength: 12 }, example: '4567' },
+          query('schoolId', { type: 'string', format: 'uuid' }, 'Solo SUPERADMIN'),
+        ],
+        responses: {
+          200: ok('Coincidencias', {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', format: 'uuid' },
+                name: { type: 'string', example: 'María Torres Díaz' },
+                document: { type: 'string', example: '45678912' },
+                documentTypeId: { type: 'string', format: 'uuid' },
+                documentType: nullableString({ example: 'DNI' }),
+              },
+            },
+          }),
+          400: errorResponse('document con menos de 3 o más de 12 caracteres, o schoolId inválido'),
+          401: unauthorized,
+          403: forbidden,
+        },
+      },
+    },
     '/api/guardians/{id}': {
       put: {
         tags: ['Guardians'],

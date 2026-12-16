@@ -109,3 +109,12 @@ export interface GuardianStudentItem {
     // Is its tutor: can list, add and remove the people who pick it up.
     canManage: boolean;
 }
+
+// Item of GET /api/guardians/search. "Guardian" keeps the full name in a single column (name).
+export interface GuardianSearchItem {
+    id: string;
+    name: string;
+    document: string;
+    documentTypeId: string;
+    documentType: string | null;
+}
