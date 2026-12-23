@@ -2,6 +2,10 @@ import { QueryTypes, type Transaction } from "sequelize";
 import { Notification, Schedule, SchoolSettings, sequelize } from "../../db/models/index.ts";
 import { deliverMessages, PENDING_REASON, type MessageSource } from "../../helper/notification-message.helper.ts";
 import type { ScheduleInstance } from "../../interfaces/models/schedule.interface.ts";
+import type { UncollectedList, UncollectedRow } from "../../interfaces/pickup.interface.ts";
+import type { UserInstance } from "../../interfaces/models/user.interface.ts";
+import { LEVEL_LABELS } from "../../helper/export.helper.ts";
+import { resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import { limaDayStart, limaIsoDate, limaTime } from "../../utils/date.util.ts";
 import { appliesOn, DEFAULT_PICKUP_TIME, toMinutes } from "../schedule/schedule.service.ts";
 
@@ -171,7 +175,7 @@ export async function findDueReminders(now: Date, transaction: Transaction): Pro
     return reminders;
 }
 
-async function settingsOf(schoolIds: string[], transaction: Transaction): Promise<Map<string, ReminderSettings>> {
+async function settingsOf(schoolIds: string[], transaction?: Transaction): Promise<Map<string, ReminderSettings>> {
     const rows = await SchoolSettings.findAll({
         where: { schoolId: schoolIds },
         attributes: ['schoolId', 'reminderEnabled', 'reminderMinutes', 'reminderRepeats', 'reminderIntervalMin', 'pickupTime'],
@@ -213,4 +217,111 @@ async function recipientsOf(studentIds: string[], transaction: Transaction): Pro
         byStudent.set(studentId, [...(byStudent.get(studentId) ?? []), guardian]);
     }
     return byStudent;
+}
+
+// ---- Students not picked up (GET /api/pickups/uncollected)
+
+interface UncollectedStudent {
+    studentId: string;
+    firstName: string;
+    lastName: string;
+    level: string;
+    grade: string;
+    section: string;
+    scheduleId: string;
+}
+
+// "40 min", "1 h", "1 h 15 min".
+function formatWaiting(minutes: number): string {
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    if (!hours) return `${rest} min`;
+    return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
+// Students of one school that arrived today ("Arrival"), whose exit time already passed and that have no pickup yet
+// today (a DENIED one doesn't count). The exit time is the endTime of the schedule (active, applying today) linked to
+// their enabled classroom; with several, the one that ends last. Longest waiting first.
+// Each row has the reminders sent today (notes) and the primary guardian to call (call; null without one).
+// reminder: minutes of the automatic reminder ("SchoolSettings"."reminderMinutes"), null when reminders are off.
+// A SUPERADMIN must send schoolId; any other role gets its own school.
+export async function listUncollected(schoolIdParam: unknown, currentUser?: UserInstance): Promise<UncollectedList> {
+    const schoolId = resolveSchoolId(currentUser, schoolIdParam);
+    const now = new Date();
+    const today = limaIsoDate(now);
+    const dayStart = limaDayStart(today)!;
+    const minute = toMinutes(limaTime(now));
+
+    const settings = (await settingsOf([schoolId])).get(schoolId)!;
+    const result: UncollectedList = { date: now.toISOString(), reminder: settings.reminderEnabled ? settings.reminderMinutes : null, rows: [] };
+
+    const schedules = (await Schedule.findAll({ where: { schoolId, status: 1 } })).filter((schedule) => appliesOn(schedule, today));
+    if (!schedules.length) return result;
+    const scheduleById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
+
+    const students = await sequelize.query<UncollectedStudent>(
+        `SELECT st."id" AS "studentId", st."firstName", st."lastName", c."level", c."grade", c."section", cs."scheduleId"
+           FROM "ClassroomSchedule" cs
+           JOIN "Classroom" c ON c."id" = cs."classroomId" AND c."status" = 1
+           JOIN "Student" st ON st."classroomId" = c."id" AND st."schoolId" = cs."schoolId" AND st."active"
+          WHERE cs."schoolId" = :schoolId AND cs."scheduleId" IN (:scheduleIds)
+            AND EXISTS (SELECT 1 FROM "Arrival" a WHERE a."studentId" = st."id" AND a."occurredAt" >= :dayStart)
+            AND NOT EXISTS (SELECT 1 FROM "Pickup" p
+                             WHERE p."studentId" = st."id" AND p."occurredAt" >= :dayStart AND p."status" <> 'DENIED')`,
+        { replacements: { schoolId, scheduleIds: [...scheduleById.keys()], dayStart }, type: QueryTypes.SELECT },
+    );
+
+    // One row per student: the schedule that ends last, kept only once its exit time has passed.
+    const byStudent = new Map<string, { student: UncollectedStudent; schedule: ScheduleInstance }>();
+    for (const student of students) {
+        const schedule = scheduleById.get(student.scheduleId)!;
+        const current = byStudent.get(student.studentId);
+        if (!current || schedule.endTime > current.schedule.endTime) byStudent.set(student.studentId, { student, schedule });
+    }
+    const pending = [...byStudent.values()].filter(({ schedule }) => toMinutes(schedule.endTime) <= minute);
+    if (!pending.length) return result;
+    const studentIds = pending.map(({ student }) => student.studentId);
+
+    const [reminders, primaries] = await Promise.all([
+        sequelize.query<{ studentId: string; attemptNumber: number; sentAt: Date }>(
+            `SELECT n."studentId", n."attemptNumber", MIN(n."sentAt") AS "sentAt"
+               FROM "Notification" n
+              WHERE n."studentId" IN (:studentIds) AND n."type" = 'REMINDER' AND n."sentAt" >= :dayStart
+              GROUP BY n."studentId", n."attemptNumber"
+              ORDER BY "sentAt"`,
+            { replacements: { studentIds, dayStart }, type: QueryTypes.SELECT },
+        ),
+        sequelize.query<{ studentId: string; name: string; phone: string | null }>(
+            `SELECT DISTINCT ON (a."studentId") a."studentId", g."name", g."phone"
+               FROM "Authorization" a
+               JOIN "Guardian" g ON g."id" = a."guardianId"
+              WHERE a."studentId" IN (:studentIds) AND a."isPrimaryGuardian" AND a."revokedAt" IS NULL
+                AND (a."validUntil" IS NULL OR a."validUntil" >= :today)
+              ORDER BY a."studentId", g."name"`,
+            { replacements: { studentIds, today }, type: QueryTypes.SELECT },
+        ),
+    ]);
+    const notesByStudent = new Map<string, string[]>();
+    for (const { studentId, sentAt } of reminders) {
+        notesByStudent.set(studentId, [...(notesByStudent.get(studentId) ?? []), `Se envió el recordatorio a las ${limaTime(new Date(sentAt))}`]);
+    }
+    const callByStudent = new Map(primaries.map(({ studentId, name, phone }) => [studentId, { name, mobile: phone }]));
+
+    result.rows = pending
+        .map(({ student, schedule }): UncollectedRow & { waitingMin: number } => {
+            const waitingMin = minute - toMinutes(schedule.endTime);
+            return {
+                id: student.studentId,
+                name: `${student.lastName}, ${student.firstName}`,
+                grade: `${student.grade} ${student.section} ${LEVEL_LABELS[student.level] ?? student.level}`,
+                exit: schedule.endTime.slice(0, 5),
+                waiting: formatWaiting(waitingMin),
+                notes: notesByStudent.get(student.studentId) ?? [],
+                call: callByStudent.get(student.studentId) ?? null,
+                waitingMin,
+            };
+        })
+        .sort((a, b) => b.waitingMin - a.waitingMin || a.name.localeCompare(b.name, 'es'))
+        .map(({ waitingMin: _waitingMin, ...row }) => row);
+    return result;
 }

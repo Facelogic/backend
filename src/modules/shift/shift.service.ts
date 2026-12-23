@@ -32,12 +32,21 @@ function parseType(value: unknown): ShiftType {
     return type;
 }
 
+const MINUTES_PER_DAY = 24 * 60;
+// Minutes from `from` to `to` going forward on the clock (crossing midnight when to < from): 0..1439.
+const forward = (from: number, to: number) => (to - from + MINUTES_PER_DAY) % MINUTES_PER_DAY;
+
 // Rules:
 // - name and type (FIXED | FLEXIBLE) are required.
-// - FLEXIBLE: startTime and endTime (HH:mm) are required. FIXED: they are optional, but if one is sent so is the other.
+// - FIXED: startTime and endTime (HH:mm) are required (lateness and overtime are computed from them).
+// - FLEXIBLE: free clock-in ("marcado libre"): no lateness; startTime and endTime are optional (both or none).
+//   Without them only the worked time is computed (no overtime); with them overtime is the worked time beyond the
+//   scheduled duration.
+// - endTime < startTime is a shift that crosses midnight (it ends the next day, e.g. 22:00–06:00); endTime can't be
+//   equal to startTime, so a shift lasts less than 24 hours.
 // - includesBreak (default false): when true, breakStart, breakEnd and breakDeductionMin (minutes of rest) are
-//   required; the break must fit inside the shift hours and the minutes can't exceed the break window.
-//   When false the break fields are cleared.
+//   required; the break must fit inside the shift hours (it may fall after midnight in a night shift) and the minutes
+//   can't exceed the break window. When false the break fields are cleared.
 // - graceMin: late tolerance in minutes (default 0). countOvertime: whether overtime is counted (default true).
 function parseInput(input: ShiftInput): Omit<ShiftCreationAttributes, 'schoolId'> {
     const name = String(input.name ?? '').trim();
@@ -48,15 +57,15 @@ function parseInput(input: ShiftInput): Omit<ShiftCreationAttributes, 'schoolId'
 
     let start: ReturnType<typeof parseTime> | null = null;
     let end: ReturnType<typeof parseTime> | null = null;
-    if (type === 'FLEXIBLE' || !isBlank(input.startTime) || !isBlank(input.endTime)) {
+    if (type === 'FIXED' || !isBlank(input.startTime) || !isBlank(input.endTime)) {
         if (isBlank(input.startTime) || isBlank(input.endTime)) {
-            throw new HttpError(400, type === 'FLEXIBLE'
-                ? 'startTime y endTime son obligatorios para un turno FLEXIBLE'
+            throw new HttpError(400, type === 'FIXED'
+                ? 'startTime y endTime son obligatorios para un turno FIXED'
                 : 'startTime y endTime deben enviarse juntos');
         }
         start = parseTime('startTime', input.startTime);
         end = parseTime('endTime', input.endTime);
-        if (end.minutes <= start.minutes) throw new HttpError(400, 'endTime debe ser posterior a startTime');
+        if (end.minutes === start.minutes) throw new HttpError(400, 'endTime debe ser distinto de startTime');
     }
 
     const includesBreak = isBlank(input.includesBreak) ? false : parseBoolean('includesBreak', input.includesBreak);
@@ -69,13 +78,21 @@ function parseInput(input: ShiftInput): Omit<ShiftCreationAttributes, 'schoolId'
         }
         const bStart = parseTime('breakStart', input.breakStart);
         const bEnd = parseTime('breakEnd', input.breakEnd);
-        if (bEnd.minutes <= bStart.minutes) throw new HttpError(400, 'breakEnd debe ser posterior a breakStart');
-        if (start && end && (bStart.minutes < start.minutes || bEnd.minutes > end.minutes)) {
-            throw new HttpError(400, 'El refrigerio debe estar dentro del horario del turno');
+        let breakLength: number;
+        if (start && end) {
+            // Positions counted from the start of the shift, so a night shift's break may fall after midnight.
+            const duration = forward(start.minutes, end.minutes);
+            const from = forward(start.minutes, bStart.minutes);
+            breakLength = forward(bStart.minutes, bEnd.minutes);
+            if (!breakLength) throw new HttpError(400, 'breakEnd debe ser distinto de breakStart');
+            if (from + breakLength > duration) throw new HttpError(400, 'El refrigerio debe estar dentro del horario del turno');
+        } else {
+            if (bEnd.minutes <= bStart.minutes) throw new HttpError(400, 'breakEnd debe ser posterior a breakStart');
+            breakLength = bEnd.minutes - bStart.minutes;
         }
         breakStart = bStart.text;
         breakEnd = bEnd.text;
-        breakDeductionMin = parseInteger('breakDeductionMin', input.breakDeductionMin, 1, bEnd.minutes - bStart.minutes);
+        breakDeductionMin = parseInteger('breakDeductionMin', input.breakDeductionMin, 1, breakLength);
     }
 
     const graceMin = isBlank(input.graceMin) ? 0 : parseInteger('graceMin', input.graceMin, 0, MAX_GRACE_MIN);
@@ -144,7 +161,8 @@ export async function create(input: ShiftInput, currentUser?: UserInstance): Pro
 }
 
 // Partial update: the fields sent are merged over the current values and the whole shift is validated again
-// with the same rules as create (e.g. switching to FLEXIBLE needs hours; includesBreak false clears the break).
+// with the same rules as create (e.g. switching to FIXED needs hours; includesBreak false clears the break; to clear
+// the hours of a FLEXIBLE shift send startTime and endTime as null).
 // The school can't be changed.
 export async function update(id: string, input: ShiftInput, currentUser?: UserInstance): Promise<void> {
     const shift = await findManageable(id, currentUser);

@@ -21,7 +21,7 @@ export interface UserAttributes {
   id: string;
   documentTypeId: string | null;
   document: string | null;
-  email: string;
+  email: string | null;
   name: string;
   phone: string | null;
   position: string | null;
@@ -39,7 +39,7 @@ export interface UserAttributes {
   updatedAt: Date;
 }
 
-export type UserCreationAttributes = Optional<UserAttributes, 'id' | 'documentTypeId' | 'document' | 'phone' | 'position' | 'schoolId' | 'status' | 'passwordHash' | 'pinHash' | 'requireTwoFactor' | 'twoFactorEnabledAt' | 'failedAttempts' | 'lockedUntil' | 'lastLoginAt' | 'createdAt' | 'updatedAt'>;
+export type UserCreationAttributes = Optional<UserAttributes, 'id' | 'documentTypeId' | 'document' | 'email' | 'phone' | 'position' | 'schoolId' | 'status' | 'passwordHash' | 'pinHash' | 'requireTwoFactor' | 'twoFactorEnabledAt' | 'failedAttempts' | 'lockedUntil' | 'lastLoginAt' | 'createdAt' | 'updatedAt'>;
 
 export interface UserInstance extends Model<UserAttributes, UserCreationAttributes>, UserAttributes {
   school?: NonAttribute<SchoolInstance>;

@@ -95,3 +95,21 @@ export interface PickupListFilters extends PaginationQuery {
     method?: unknown;
     guardianNotified?: unknown;
 }
+
+// Row of GET /api/pickups/uncollected: a student that arrived today, whose exit time passed and has no pickup yet.
+export interface UncollectedRow {
+    id: string; // student id
+    name: string; // "Apellidos, Nombres"
+    grade: string; // "5.° B Primaria" (grade, section and level of its classroom)
+    exit: string; // HH:mm, endTime of its schedule
+    waiting: string; // time since the exit: "40 min", "1 h 15 min"
+    notes: string[]; // reminders sent today: "Se envió el recordatorio a las 13:30"
+    call: { name: string; mobile: string | null } | null; // primary guardian (tutor) to call
+}
+
+// GET /api/pickups/uncollected.
+export interface UncollectedList {
+    date: string; // ISO timestamp of the query
+    reminder: number | null; // minutes of the automatic reminder; null when reminders are off
+    rows: UncollectedRow[];
+}

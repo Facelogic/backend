@@ -5,7 +5,7 @@ import type { UserStatus } from "../constants/user-status.ts";
 export interface UserItem {
     id: string;
     name: string;
-    email: string;
+    email: string | null;
     phone: string | null;
     position: string | null;
     role: string;
@@ -17,7 +17,7 @@ export interface UserItem {
 export interface UserDetail {
     id: string;
     name: string;
-    email: string;
+    email: string | null;
     phone: string | null;
     position: string | null;
     documentTypeId: string | null;

@@ -141,7 +141,7 @@ CREATE TABLE "User" (
     "id" UUID NOT NULL,
     "documentTypeId" UUID,
     "document" VARCHAR(12),
-    "email" VARCHAR(160) NOT NULL,
+    "email" VARCHAR(160),
     "name" VARCHAR(120) NOT NULL,
     "phone" VARCHAR(15),
     "position" VARCHAR(80),
@@ -647,6 +647,7 @@ CREATE TABLE "MenuRole" (
 CREATE TABLE "DocumentType" (
     "id" UUID NOT NULL,
     "name" VARCHAR(60) NOT NULL,
+    "minSize" SMALLINT NOT NULL,
     "size" SMALLINT NOT NULL,
     "description" VARCHAR(255),
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -745,6 +746,9 @@ CREATE INDEX "Student_classroomId_idx" ON "Student"("classroomId");
 
 -- CreateIndex (20261123000002)
 CREATE UNIQUE INDEX "Classroom_schoolId_name_key" ON "Classroom"("schoolId", "name");
+
+-- CreateIndex (20261222000000; one classroom per level, grade and section, ignoring case and outer spaces)
+CREATE UNIQUE INDEX "Classroom_schoolId_level_grade_section_key" ON "Classroom"("schoolId", "level", lower(trim("grade")), lower(trim("section")));
 
 -- CreateIndex (20261123000002)
 CREATE INDEX "Classroom_staffId_idx" ON "Classroom"("staffId");
@@ -943,6 +947,9 @@ ALTER TABLE "User" ADD CONSTRAINT "User_status_check" CHECK ("status" IN (0, 1, 
 
 -- AddCheck
 ALTER TABLE "DocumentType" ADD CONSTRAINT "DocumentType_size_check" CHECK ("size" > 0);
+
+-- AddCheck (20261222000001; "size" is the maximum length)
+ALTER TABLE "DocumentType" ADD CONSTRAINT "DocumentType_minSize_check" CHECK ("minSize" > 0 AND "minSize" <= "size");
 
 -- AddCheck
 ALTER TABLE "Schedule" ADD CONSTRAINT "Schedule_level_check" CHECK ("level" IN ('PRESCHOOL', 'PRIMARY', 'SECONDARY', 'ALL'));

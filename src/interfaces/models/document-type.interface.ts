@@ -7,13 +7,14 @@ import type { UserInstance } from './user.interface.ts';
 export interface DocumentTypeAttributes {
     id: string;
     name: string;
-    size: number;
+    minSize: number; // minimum length of the document number
+    size: number; // maximum length of the document number
     description: string | null;
     createdAt: Date;
     updatedAt: Date;
 }
 
-export type DocumentTypeCreationAttributes = Optional<DocumentTypeAttributes, 'id' | 'description' | 'createdAt' | 'updatedAt'>;
+export type DocumentTypeCreationAttributes = Optional<DocumentTypeAttributes, 'id' | 'minSize' | 'description' | 'createdAt' | 'updatedAt'>;
 
 export interface DocumentTypeInstance extends Model<DocumentTypeAttributes, DocumentTypeCreationAttributes>, DocumentTypeAttributes {
     users?: NonAttribute<UserInstance[]>;

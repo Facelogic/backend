@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Request, Response } from 'express';
 import * as pickupService from './pickup.service.ts';
+import * as pickupReminderService from '../pickup-reminder/pickup-reminder.service.ts';
 import { mimeFromName } from '../../helper/media.helper.ts';
 import type { PickupPhotoFile } from '../../interfaces/pickup.interface.ts';
 import HttpError from '../../utils/http-error.ts';
@@ -33,6 +34,11 @@ export async function list(req: Request, res: Response) {
         req.user,
     );
     res.status(200).json({ status: true, data: items, pagination });
+}
+
+export async function uncollected(req: Request, res: Response) {
+    const data = await pickupReminderService.listUncollected(req.query.schoolId, req.user);
+    res.status(200).json({ status: true, data });
 }
 
 export async function createFromStation(req: Request, res: Response) {

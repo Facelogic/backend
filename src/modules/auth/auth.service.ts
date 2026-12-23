@@ -5,6 +5,7 @@ import { RoleFlag } from '../../db/models/enums.ts';
 import { Invitation, Role, School, sequelize, Session, User } from '../../db/models/index.ts';
 import { generateToken, hashToken, isValidEmail, normalizeEmail, SESSION_SCHOOL_ATTRIBUTES, toPublic } from '../../helper/auth.helper.ts';
 import { GUARDIAN_ROLE_CODE } from '../../helper/guardian.helper.ts';
+import { STAFF_ROLE_CODE } from '../../helper/user.helper.ts';
 import type { SessionPortal } from '../../helper/session-cookie.ts';
 import type { AcceptInvitationInput, LoginInput, RegisterInput } from '../../interfaces/auth.interface.ts';
 import { UserStatus } from '../../constants/user-status.ts';
@@ -35,6 +36,8 @@ export async function register(input: RegisterInput) {
   if (!role) throw new HttpError(400, 'roleId debe ser un rol válido');
   // Guardian accounts are only created from their invitation code (POST /api/guardian-portal/account).
   if (role.code === GUARDIAN_ROLE_CODE) throw new HttpError(400, 'roleId debe ser un rol válido');
+  // STAFF users (no console access) are only created from the staff module, without password.
+  if (role.code === STAFF_ROLE_CODE) throw new HttpError(400, 'roleId debe ser un rol válido');
 
   if (role?.code === RoleFlag[0]) schoolId = null;
   else if (!schoolId) throw new HttpError(400, 'schoolId es obligatorio para este rol');
@@ -86,6 +89,8 @@ export async function login(input: LoginInput, portal: SessionPortal = 'admin') 
     throw new HttpError(401, 'Credenciales inválidas');
   }
   if (user.status !== UserStatus.ACTIVE) throw new HttpError(403, 'La cuenta no está activa');
+  // Staff without console access (STAFF) can't log in anywhere.
+  if (user.role?.code === STAFF_ROLE_CODE) throw new HttpError(403, 'Esta cuenta no tiene acceso a la consola');
   if (!belongsToPortal(user.role?.code, portal)) {
     throw new HttpError(403, portal === 'guardian'
       ? 'Esta cuenta no pertenece al portal de padres'
@@ -117,6 +122,7 @@ export async function validateToken(token: string, portal: SessionPortal = 'admi
   }
   if (session.user.status !== UserStatus.ACTIVE) throw new HttpError(401, 'La cuenta no está activa');
   if (!belongsToPortal(session.user.role?.code, portal)) throw new HttpError(401, 'Token inválido');
+  if (session.user.role?.code === STAFF_ROLE_CODE) throw new HttpError(401, 'Token inválido');
 
   // Throttled so authenticated requests don't each cost a write.
   if (Date.now() - session.lastActivityAt.getTime() > 60_000) {

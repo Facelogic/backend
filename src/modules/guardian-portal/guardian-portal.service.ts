@@ -339,7 +339,7 @@ export async function forgotPassword(input: { email?: unknown }): Promise<{ mess
         expiresAt: new Date(Date.now() + passwordResetTtlMinutes * 60_000),
     });
     try {
-        await sendPasswordResetEmail({ name: user.name, email: user.email, resetUrl, expiresInMinutes: passwordResetTtlMinutes });
+        await sendPasswordResetEmail({ name: user.name, email, resetUrl, expiresInMinutes: passwordResetTtlMinutes });
     } catch (err) {
         console.error('Failed to send the password reset email:', err);
         throw new HttpError(502, 'No se pudo enviar el correo, inténtalo más tarde');
@@ -381,5 +381,5 @@ export async function resetPassword(input: { token?: unknown; password?: unknown
         await reset.user.update({ passwordHash, failedAttempts: 0, lockedUntil: null }, { transaction });
         await Session.destroy({ where: { userId: reset.user.id }, transaction });
     });
-    return { email: reset.user.email };
+    return { email: reset.user.email ?? '' }; // GUARDIAN users always have an email
 }

@@ -1,8 +1,8 @@
 import { ForeignKeyConstraintError, Op, type WhereOptions } from "sequelize";
 import { UserStatus } from "../../constants/user-status.ts";
-import { Classroom, FaceEnrollment, Role, School, sequelize, Session, Shift, Staff, User } from "../../db/models/index.ts";
+import { Classroom, FaceEnrollment, Invitation, Role, School, sequelize, Session, Shift, Staff, User } from "../../db/models/index.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
-import { toUserStatusKey } from "../../helper/user.helper.ts";
+import { STAFF_ROLE_CODE, toUserStatusKey } from "../../helper/user.helper.ts";
 import type { StaffAttributes, StaffInstance } from "../../interfaces/models/staff.interface.ts";
 import type { UserAttributes, UserInstance } from "../../interfaces/models/user.interface.ts";
 import type {
@@ -12,6 +12,7 @@ import type {
     StaffListFilters,
     StaffListItem,
     StaffSimpleItem,
+    StaffUpdated,
     UpdateStaffInput,
 } from "../../interfaces/staff.interface.ts";
 import { limaDate } from "../../utils/date.util.ts";
@@ -178,12 +179,14 @@ export async function get(id: string, currentUser?: UserInstance): Promise<Staff
 // Creates a staff member: first its user (same fields and rules as POST /api/user, position required) and then the
 // Staff row linked to it by userId, both in one transaction. Staff only stores department and shiftId (optional,
 // must belong to the user's school); the school is the one of its user.
+// roleId is optional: without it the staff member gets the STAFF role (no console access, e.g. a teacher that only
+// clocks in at the station) and email is optional too. With a role with access (APP_ADMIN, DOOR_STAFF) email is
+// required and, after the commit, the user gets the invitation email; if it can't be sent invitationSent is false
+// and it can be resent with POST /api/user/:userId/invitation. Without access invitationSent is null.
 // APP_ADMIN always creates in its own school; a SUPERADMIN must send schoolId.
-// After the commit the user gets the invitation email; if it can't be sent invitationSent is false and it can be
-// resent with POST /api/user/:userId/invitation.
 export async function create(input: CreateStaffInput, currentUser?: UserInstance): Promise<StaffCreated> {
     const schoolId = resolveSchoolId(currentUser, input.schoolId);
-    const userData = await parseNewUser({ ...input, schoolId }, currentUser, { requirePosition: true });
+    const userData = await parseNewUser({ ...input, schoolId }, currentUser, { requirePosition: true, staff: true });
     const department = parseDepartment(input.department);
     const shiftId = await parseShiftId(input.shiftId, schoolId);
 
@@ -198,14 +201,20 @@ export async function create(input: CreateStaffInput, currentUser?: UserInstance
         }
     });
 
-    return { id: staff.id, userId: user.id, invitationSent: await sendInvitation(user) };
+    const consoleAccess = user.status === UserStatus.INVITED;
+    return { id: staff.id, userId: user.id, consoleAccess, invitationSent: consoleAccess ? await sendInvitation(user) : null };
 }
 
 // Updates only the fields sent, in one transaction. User fields (name, email, phone, position, documentTypeId,
-// document, roleId) follow the rules of PUT /api/user/:id, except that position can't be cleared; department and
-// shiftId ('' / null removes the shift; it must belong to the staff member's school) are saved in Staff.
+// document, roleId) follow the rules of PUT /api/user/:id, except that position can't be cleared, roleId may be the
+// STAFF role (no console access) and email can be cleared while the role is STAFF; department and shiftId
+// ('' / null removes the shift; it must belong to the staff member's school) are saved in Staff.
+// Changing the access:
+//   - to STAFF: pending invitations are discarded, sessions closed and an INVITED user becomes ACTIVE (it can't log in).
+//   - from STAFF to a role with access: a user that never set a password becomes INVITED and gets the invitation
+//     after the commit (the result says whether it was sent); one that already had access keeps its password.
 // The school can't be changed here.
-export async function update(id: string, input: UpdateStaffInput, currentUser?: UserInstance): Promise<void> {
+export async function update(id: string, input: UpdateStaffInput, currentUser?: UserInstance): Promise<StaffUpdated> {
     const staff = await findManageable(id, currentUser);
     const user = staff.user!;
     if (input.schoolId !== undefined && String(input.schoolId ?? '').trim() !== (user.schoolId ?? '')) {
@@ -213,8 +222,19 @@ export async function update(id: string, input: UpdateStaffInput, currentUser?: 
     }
 
     const { name, email, phone, position, documentTypeId, document, roleId } = input;
-    const userChanges = await parseUserChanges(user, { name, email, phone, position, documentTypeId, document, roleId });
+    const userChanges = await parseUserChanges(user, { name, email, phone, position, documentTypeId, document, roleId }, { staff: true });
     if (position !== undefined && !userChanges.position) throw new HttpError(400, 'El cargo (position) es obligatorio');
+
+    // Access change (STAFF <-> a role with console access).
+    const wasStaff = user.role?.code === STAFF_ROLE_CODE;
+    const newRole = userChanges.roleId && userChanges.roleId !== user.roleId
+        ? await Role.findByPk(userChanges.roleId, { attributes: ['code'] })
+        : null;
+    const losesAccess = Boolean(newRole) && !wasStaff && newRole!.code === STAFF_ROLE_CODE;
+    const getsAccess = Boolean(newRole) && wasStaff && newRole!.code !== STAFF_ROLE_CODE;
+    if (losesAccess && user.id === currentUser!.id) throw new HttpError(400, 'No puedes quitarte el acceso a la consola');
+    if (losesAccess && user.status === UserStatus.INVITED) userChanges.status = UserStatus.ACTIVE;
+    if (getsAccess && !user.passwordHash && user.status !== UserStatus.DISABLED) userChanges.status = UserStatus.INVITED;
 
     const staffChanges: Partial<StaffAttributes> = {};
     if (input.department !== undefined) staffChanges.department = parseDepartment(input.department);
@@ -225,6 +245,10 @@ export async function update(id: string, input: UpdateStaffInput, currentUser?: 
 
     await sequelize.transaction(async (transaction) => {
         await saveUserChanges(user, userChanges, transaction);
+        if (losesAccess) {
+            await Invitation.destroy({ where: { userId: user.id, usedAt: null }, transaction });
+            await Session.destroy({ where: { userId: user.id }, transaction });
+        }
         if (!Object.keys(staffChanges).length) return;
         try {
             await staff.update(staffChanges, { transaction });
@@ -233,6 +257,8 @@ export async function update(id: string, input: UpdateStaffInput, currentUser?: 
             throw new HttpError(500, (err as Error).message);
         }
     });
+
+    return { invitationSent: getsAccess && user.status === UserStatus.INVITED ? await sendInvitation(user) : null };
 }
 
 // Soft delete (time entries reference the row, so it can't be removed): the staff member is marked inactive, its

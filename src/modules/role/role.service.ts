@@ -12,9 +12,10 @@ async function findActive(excludedCodes: string[]): Promise<RoleItem[]> {
 }
 
 // Catalog for the role selector. SUPERADMIN is never assignable and GUARDIAN (tutors) is only given through the
-// parents' web invitation, so both are hidden.
-export function list(): Promise<RoleItem[]> {
-    return findActive(['SUPERADMIN', 'GUARDIAN']);
+// parents' web invitation, so both are hidden. STAFF (staff without console access) is only assignable from the
+// staff module: it is listed only with includeStaff (GET /api/roles?includeStaff=true, for the staff form).
+export function list(includeStaff = false): Promise<RoleItem[]> {
+    return findActive(includeStaff ? ['SUPERADMIN', 'GUARDIAN'] : ['SUPERADMIN', 'GUARDIAN', 'STAFF']);
 }
 
 // Roles below APP_ADMIN (school staff): everything except SUPERADMIN and APP_ADMIN.

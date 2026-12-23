@@ -24,7 +24,8 @@ import { parseTemplate, saveTemplate } from "../learned-template/learned-templat
 
 const MINUTE_MS = 60 * 1000;
 const MAX_FUTURE_MS = 5 * MINUTE_MS; // clock skew tolerated for timestamps sent by a station
-const MAX_ENTRY_MS = 24 * 60 * MINUTE_MS;
+const DAY_MS = 24 * 60 * MINUTE_MS;
+const MAX_ENTRY_MS = DAY_MS;
 const MANUAL_PATH = '/api/attendance';
 const STATION_PATH = '/api/attendance/station';
 
@@ -88,32 +89,57 @@ interface Computed {
     overtimeMin: number;
 }
 
+type ShiftTimes = Pick<ShiftInstance, 'type' | 'startTime' | 'endTime' | 'breakStart' | 'breakEnd' | 'breakDeductionMin' | 'graceMin' | 'countOvertime'>;
+
+// A shift that crosses midnight (endTime < startTime, e.g. 22:00–06:00) ends the day after it starts.
+const crossesMidnight = (shift: ShiftTimes) => Boolean(shift.startTime && shift.endTime && shift.endTime < shift.startTime);
+
+// Working day of an entry ("TimeEntry"."date", yyyy-mm-dd Lima): the day its shift starts. In a night shift a
+// clock-in after midnight but before endTime (a late arrival) belongs to the shift that started the day before.
+export function shiftDay(shift: ShiftTimes, clockInAt: Date): string {
+    const day = limaIsoDate(clockInAt);
+    if (crossesMidnight(shift) && limaTime(clockInAt) < shift.endTime!) return limaIsoDate(new Date(clockInAt.getTime() - DAY_MS));
+    return day;
+}
+
+// Instant of a time (HH:mm) of the shift on its working day; in a night shift the times before startTime (endTime,
+// a break after midnight) fall on the next day.
+function shiftInstant(shift: ShiftTimes, day: string, time: string): Date {
+    const instant = limaInstant(day, time);
+    return crossesMidnight(shift) && time < shift.startTime! ? new Date(instant.getTime() + DAY_MS) : instant;
+}
+
+// `day` is the working day (see shiftDay).
 // - Lateness (FIXED shifts with startTime): minutes after the start, only when they exceed graceMin
 //   (then the whole delay counts). FLEXIBLE shifts have no lateness.
 // - Worked time: clock-out − clock-in, minus breakDeductionMin when the entry covers the whole break.
-// - Overtime (only with countOvertime): FIXED → minutes after endTime; FLEXIBLE → worked time beyond the
-//   scheduled time (endTime − startTime − breakDeductionMin).
-export function computeTimes(shift: ShiftInstance, day: string, clockInAt: Date, clockOutAt: Date | null): Computed {
+// - Overtime (only with countOvertime): FIXED → minutes after endTime; FLEXIBLE with hours → worked time beyond the
+//   scheduled time (endTime − startTime − breakDeductionMin); FLEXIBLE without hours ("marcado libre") → none.
+// Night shifts (endTime < startTime) end the next day; their break may fall after midnight.
+export function computeTimes(shift: ShiftTimes, day: string, clockInAt: Date, clockOutAt: Date | null): Computed {
     let lateMin = 0;
     if (shift.type === 'FIXED' && shift.startTime) {
-        const delay = minutesBetween(limaInstant(day, shift.startTime), clockInAt);
+        const delay = minutesBetween(shiftInstant(shift, day, shift.startTime), clockInAt);
         if (delay > shift.graceMin) lateMin = delay;
     }
     if (!clockOutAt) return { lateMin, workedMin: null, overtimeMin: 0 };
 
     let workedMin = minutesBetween(clockInAt, clockOutAt);
-    if (shift.breakStart && shift.breakEnd
-        && clockInAt <= limaInstant(day, shift.breakStart) && clockOutAt >= limaInstant(day, shift.breakEnd)) {
-        workedMin -= shift.breakDeductionMin;
+    if (shift.breakStart && shift.breakEnd) {
+        const breakStartAt = shiftInstant(shift, day, shift.breakStart);
+        let breakEndAt = shiftInstant(shift, day, shift.breakEnd);
+        // A break that itself crosses midnight (e.g. 23:30–00:30).
+        if (breakEndAt <= breakStartAt) breakEndAt = new Date(breakEndAt.getTime() + DAY_MS);
+        if (clockInAt <= breakStartAt && clockOutAt >= breakEndAt) workedMin -= shift.breakDeductionMin;
     }
     workedMin = Math.max(0, workedMin);
 
     let overtimeMin = 0;
     if (shift.countOvertime && shift.endTime) {
         if (shift.type === 'FIXED') {
-            overtimeMin = minutesBetween(limaInstant(day, shift.endTime), clockOutAt);
+            overtimeMin = minutesBetween(shiftInstant(shift, day, shift.endTime), clockOutAt);
         } else if (shift.startTime) {
-            const scheduled = minutesBetween(limaInstant(day, shift.startTime), limaInstant(day, shift.endTime)) - shift.breakDeductionMin;
+            const scheduled = minutesBetween(shiftInstant(shift, day, shift.startTime), shiftInstant(shift, day, shift.endTime)) - shift.breakDeductionMin;
             overtimeMin = workedMin - scheduled;
         }
     }
@@ -194,7 +220,7 @@ async function insertEntry<T extends object>(
     });
     if (overlap) throw new HttpError(409, 'El personal ya tiene una asistencia abierta o que se cruza con ese horario');
 
-    const date = limaIsoDate(clockInAt);
+    const date = shiftDay(shift, clockInAt);
     const times = computeTimes(shift, date, clockInAt, clockOutAt);
 
     try {

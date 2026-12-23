@@ -3,6 +3,7 @@ import { ClassroomStatus } from "../../constants/classroom-status.ts";
 import { ALL_LEVELS, type Level } from "../../db/models/enums.ts";
 import { Classroom, ClassroomSchedule, Schedule, sequelize, Staff, Student, User } from "../../db/models/index.ts";
 import { expireTemporary, pruneClassroomLinks, statusContext, toItem as toScheduleItem } from "../schedule/schedule.service.ts";
+import { LEVEL_LABELS } from "../../helper/export.helper.ts";
 import { parseLevel } from "../../helper/level.helper.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import {
@@ -161,9 +162,21 @@ async function checkTutor(staffId: string, schoolId: string): Promise<void> {
     if (!staff || !staff.active || staff.user?.schoolId !== schoolId) throw new HttpError(404, 'Tutor no encontrado en el colegio');
 }
 
-function handleWriteError(err: unknown): never {
+// Unique index on (schoolId, level, lower(trim(grade)), lower(trim(section))): one classroom per level, grade and section.
+const LEVEL_GRADE_SECTION_KEY = 'Classroom_schoolId_level_grade_section_key';
+
+// `classroom`: level, grade and section of the classroom being saved, for the duplicate message.
+function handleWriteError(err: unknown, classroom?: Pick<ClassroomAttributes, 'level' | 'grade' | 'section'>): never {
     if (err instanceof HttpError) throw err;
-    if (err instanceof UniqueConstraintError) throw new HttpError(409, 'Ya existe un aula con ese nombre en el colegio');
+    if (err instanceof UniqueConstraintError) {
+        const constraint = (err.parent as { constraint?: string } | undefined)?.constraint;
+        if (constraint === LEVEL_GRADE_SECTION_KEY) {
+            throw new HttpError(409, classroom
+                ? `Ya existe el aula ${classroom.grade} ${classroom.section} de ${LEVEL_LABELS[classroom.level] ?? classroom.level}`
+                : 'Ya existe un aula con ese nivel, grado y sección en el colegio');
+        }
+        throw new HttpError(409, 'Ya existe un aula con ese nombre en el colegio');
+    }
     if (err instanceof ForeignKeyConstraintError) throw new HttpError(400, 'Colegio o tutor no encontrado');
     throw new HttpError(500, (err as Error).message);
 }
@@ -220,7 +233,8 @@ export async function get(id: string, currentUser?: UserInstance): Promise<Class
     };
 }
 
-// Required: name (unique within the school), level (enum or INICIAL/PRIMARIA/SECUNDARIA), grade and section.
+// Required: name (unique within the school), level (enum or INICIAL/PRIMARIA/SECUNDARIA), grade and section (level +
+// grade + section are unique within the school, ignoring case and outer spaces).
 // Optional: staffId (tutor: active staff of the same school), capacity (max students, 1..1000) and status
 // (1 = ENABLED by default, 0 = DISABLED) and scheduleIds (active schedules of the school with the same level or ALL).
 // APP_ADMIN uses its own school; a SUPERADMIN must send schoolId.
@@ -247,7 +261,7 @@ export async function create(input: ClassroomInput, currentUser?: UserInstance):
             return classroom.id;
         });
     } catch (err) {
-        handleWriteError(err);
+        handleWriteError(err, { level: data.level!, grade: data.grade!, section: data.section! });
     }
 }
 
@@ -282,18 +296,23 @@ export async function update(id: string, input: ClassroomInput, currentUser?: Us
             }
         });
     } catch (err) {
-        handleWriteError(err);
+        handleWriteError(err, classroom);
     }
 }
 
-// Hard delete. Refused while the classroom has students (they must be moved or unlinked first).
+// Hard delete. Refused while the classroom has active students (they must be moved or unlinked first). Deleted
+// (inactive) students lose their classroom ("Student"."classroomId" = null, in the same transaction): the foreign
+// key is ON DELETE RESTRICT and their history (arrivals, pickups) points to the student, not to the classroom.
 export async function remove(id: string, currentUser?: UserInstance): Promise<void> {
     const classroom = await findManageable(id, currentUser);
-    const students = await Student.count({ where: { classroomId: classroom.id } });
-    if (students) throw new HttpError(409, `No se puede eliminar: el aula tiene ${students} alumno(s)`);
+    const students = await Student.count({ where: { classroomId: classroom.id, active: true } });
+    if (students) throw new HttpError(409, `No se puede eliminar: el aula tiene ${students} alumno(s) activo(s)`);
 
     try {
-        await classroom.destroy();
+        await sequelize.transaction(async (transaction) => {
+            await Student.update({ classroomId: null }, { where: { classroomId: classroom.id, active: false }, transaction });
+            await classroom.destroy({ transaction });
+        });
     } catch (err) {
         if (err instanceof ForeignKeyConstraintError) throw new HttpError(409, 'No se puede eliminar: el aula tiene alumnos');
         throw new HttpError(500, (err as Error).message);

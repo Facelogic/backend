@@ -3,6 +3,7 @@ import { col, fn, ForeignKeyConstraintError, Op, UniqueConstraintError, where as
 import { ClassroomStatus } from "../../constants/classroom-status.ts";
 import { Classroom, DocumentType, School, sequelize, Student } from "../../db/models/index.ts";
 import { bulkError, collectRows, normalizeKey, STUDENT_COLUMNS, parseBulkBody, parseSheetDate, parseYesNo } from "../../helper/bulk-import.helper.ts";
+import { checkDocumentSize, DOCUMENT_SIZE_ATTRIBUTES } from "../../helper/document-type.helper.ts";
 import { dateOrEmpty, LEVEL_LABELS, textOrEmpty, yesNo, type ExportRow } from "../../helper/export.helper.ts";
 import type { StudentAttributes, StudentCreationAttributes, StudentInstance } from "../../interfaces/models/student.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
@@ -92,7 +93,7 @@ function parseInput(input: StudentInput, partial: boolean): StudentChanges {
     return changes as StudentChanges;
 }
 
-// The document is optional, but when present it needs its type and must match the type's length (DNI 8, ...).
+// The document is optional, but when present it needs its type and must fit the type's length range (DNI 8, Pasaporte 6–12, ...).
 // Clearing the document also clears its type.
 async function checkDocument(changes: StudentChanges, current?: StudentInstance): Promise<void> {
     if (changes.document === undefined && changes.documentTypeId === undefined) return;
@@ -107,7 +108,7 @@ async function checkDocument(changes: StudentChanges, current?: StudentInstance)
     if (!documentTypeId) throw new HttpError(400, 'documentTypeId es obligatorio cuando se envía document');
     const type = await DocumentType.findByPk(documentTypeId);
     if (!type) throw new HttpError(400, 'Tipo de documento no encontrado');
-    if (document.length !== type.size) throw new HttpError(400, `${type.name} debe tener ${type.size} caracteres`);
+    checkDocumentSize(document, type);
 }
 
 // The classroom must be an enabled one of the student's school with room left (the student itself not counted).
@@ -351,7 +352,7 @@ export async function bulkCreate(body: unknown, query: { dryRun?: unknown }, cur
 
     const [classrooms, documentTypes] = await Promise.all([
         Classroom.findAll({ where: { schoolId }, attributes: ['id', 'name', 'level', 'status', 'capacity'] }),
-        DocumentType.findAll({ attributes: ['id', 'name', 'size'] }),
+        DocumentType.findAll({ attributes: [...DOCUMENT_SIZE_ATTRIBUTES] }),
     ]);
     const classroomByName = new Map(classrooms.map((c) => [normalizeKey(c.name), c]));
     const classroomById = new Map(classrooms.map((c) => [c.id, c]));
@@ -376,7 +377,7 @@ export async function bulkCreate(body: unknown, query: { dryRun?: unknown }, cur
                 ? typeById.get(String(row.documentTypeId).trim())
                 : typeText ? typeByName.get(normalizeKey(typeText)) : defaultType;
             if (!type) throw new HttpError(400, `Tipo de documento "${typeText || row.documentTypeId}" no válido (${typeNames})`);
-            if (document.length !== type.size) throw new HttpError(400, `${type.name} debe tener ${type.size} caracteres`);
+            checkDocumentSize(document, type);
             documentTypeId = type.id;
         }
 

@@ -8,6 +8,8 @@ const router = Router();
 router.use(authenticate, authorize('SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'));
 
 router.get('/', controller.list);
+// Students that arrived today, whose exit time passed and that have no pickup yet (?schoolId= for SUPERADMIN).
+router.get('/uncollected', controller.uncollected);
 // JSON, or multipart/form-data with a `photo` file.
 router.post('/', controller.create);
 router.post('/station', controller.createFromStation); // authorized by face recognition, with its template

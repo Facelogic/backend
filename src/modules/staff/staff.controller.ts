@@ -18,13 +18,13 @@ export async function get(req: Request<{ id: string }>, res: Response) {
 }
 
 export async function create(req: Request, res: Response) {
-    const { id, userId, invitationSent } = await staffService.create(req.body ?? {}, req.user);
-    res.status(200).json({ status: true, data: id, userId, invitationSent });
+    const { id, userId, consoleAccess, invitationSent } = await staffService.create(req.body ?? {}, req.user);
+    res.status(200).json({ status: true, data: id, userId, consoleAccess, invitationSent });
 }
 
 export async function update(req: Request<{ id: string }>, res: Response) {
-    await staffService.update(req.params.id, req.body ?? {}, req.user);
-    res.status(200).json({ status: true, data: req.params.id });
+    const { invitationSent } = await staffService.update(req.params.id, req.body ?? {}, req.user);
+    res.status(200).json({ status: true, data: req.params.id, ...(invitationSent !== null && { invitationSent }) });
 }
 
 export async function remove(req: Request<{ id: string }>, res: Response) {

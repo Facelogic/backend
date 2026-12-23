@@ -13,6 +13,7 @@ Base: `/api/classrooms`. Todas las rutas requieren `Authorization: Bearer <token
 Un aula pertenece a un **colegio** y tiene un **nivel** (`PRESCHOOL`, `PRIMARY`, `SECONDARY`), un **grado** y una **sección**. Opcionalmente tiene un **tutor** (personal del colegio) y una **capacidad** máxima de alumnos.
 
 - El **nombre** es único dentro del colegio.
+- **Nivel + grado + sección** también son únicos en el colegio (el grado y la sección sin distinguir mayúsculas ni espacios al inicio o al final): no puede haber dos "Secundaria 5.° QA". Se responde `409` "Ya existe el aula 5.° QA de Secundaria".
 - El colegio del aula no se puede cambiar.
 
 ### Alumnos
@@ -286,7 +287,7 @@ El aula y sus relaciones con los horarios se guardan en la misma transacción.
 | `400` | Faltan campos o son inválidos (longitudes, `level`, `capacity`, `status`, `staffId` o algún `scheduleIds` que no es uuid), un horario está inactivo o es de otro nivel, falta `schoolId` (SUPERADMIN) o el colegio no existe |
 | `401` / `403` | Sin autenticación, rol sin permiso o cuenta sin colegio asignado |
 | `404` | Tutor no encontrado en el colegio (o inactivo), u horario no encontrado en el colegio |
-| `409` | Ya existe un aula con ese nombre en el colegio |
+| `409` | Ya existe un aula con ese nombre, o con el mismo nivel, grado y sección, en el colegio |
 
 ---
 
@@ -320,20 +321,20 @@ Actualización **parcial**: solo cambian los campos enviados. El colegio no se p
 | `400` | Datos inválidos, o un horario nuevo está inactivo o no es del nivel del aula |
 | `401` / `403` | Sin autenticación o rol sin permiso |
 | `404` | Aula, tutor u horario no encontrado (o de otro colegio) |
-| `409` | Nombre repetido en el colegio, o capacidad menor que los alumnos activos |
+| `409` | Nombre o nivel + grado + sección repetidos en el colegio, o capacidad menor que los alumnos activos |
 
 ---
 
 ### 3.6 `DELETE /api/classrooms/:id`: eliminar
 
-Eliminación **definitiva**. Solo se permite si el aula **no tiene alumnos, ni activos ni inactivos** (la clave foránea de `Student` lo impide): primero hay que moverlos a otra aula. Sus relaciones con los horarios se borran junto con el aula; los horarios no cambian.
+Eliminación **definitiva**. Solo se permite si el aula **no tiene alumnos activos**: primero hay que moverlos a otra aula. Los alumnos eliminados (inactivos) que aún la tenían quedan sin aula (`classroomId = null`, en la misma transacción); su historial de llegadas y recojos se conserva porque apunta al alumno. Sus relaciones con los horarios se borran junto con el aula; los horarios no cambian.
 
 | Código | Cuándo |
 |---|---|
 | `200` | `data`: id del aula eliminada |
 | `401` / `403` | Sin autenticación o rol sin permiso |
 | `404` | No existe o es de otro colegio |
-| `409` | El aula tiene alumnos |
+| `409` | El aula tiene alumnos activos |
 
 ---
 
@@ -344,7 +345,7 @@ Eliminación **definitiva**. Solo se permite si el aula **no tiene alumnos, ni a
   - `src/interfaces/classroom.interface.ts`: tipos de la API.
   - `scheduleService.pruneClassroomLinks`: quita las relaciones cuyos niveles dejaron de coincidir.
 - **Base de datos:**
-  - Tabla `Classroom`: nombre único por colegio, `status SMALLINT` (`0` / `1`), `capacity` y `staffId` opcionales.
+  - Tabla `Classroom`: nombre único por colegio, nivel + grado + sección únicos por colegio (`Classroom_schoolId_level_grade_section_key`, migración `20261222000000`), `status SMALLINT` (`0` / `1`), `capacity` y `staffId` opcionales.
   - Tabla `ClassroomSchedule` (`classroomId`, `scheduleId`, `schoolId`): relación muchos a muchos con `Schedule`. Las claves foráneas compuestas con `schoolId` impiden relacionar un aula y un horario de colegios distintos.
   - Migraciones `20261123000002-create-classroom`, `20261123000003-create-classroom-schedule`, `20261124000000-add-school-to-classroom-schedule` y `20261203000001-add-all-level-to-schedule`.
 - **Swagger:** la referencia completa está en `/api/docs` (fuente: `src/docs/openapi.ts`).

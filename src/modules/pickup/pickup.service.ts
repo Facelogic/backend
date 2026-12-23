@@ -274,7 +274,7 @@ async function record(
     const settings = await SchoolSettings.findByPk(schoolId, { attributes: ['photoRetentionDays', 'notificationShowsPhoto'] });
     const retentionDays = settings?.photoRetentionDays ?? DEFAULT_PHOTO_RETENTION_DAYS;
 
-    // Guardians to record as notified (only when the client says it notified them).
+    // Guardians to notify (EXIT / UNAUTHORIZED_ALERT): only when the client asks for it with guardianNotified = true.
     const recipients = guardianNotified
         ? await Authorization.findAll({
             where: { ...activeAuthorizationWhere(studentId), receivesNotifications: true },

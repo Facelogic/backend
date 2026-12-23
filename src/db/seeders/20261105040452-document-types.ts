@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
 import type { QueryInterface, QueryOptions } from 'sequelize';
 
-// "size" is the expected length of the document number.
+// The document number must have between "minSize" and "size" (the maximum) characters.
 const documentTypes = [
-  { name: 'DNI', size: 8, description: 'Documento Nacional de Identidad' },
-  { name: 'Pasaporte', size: 12, description: null },
+  { name: 'DNI', minSize: 8, size: 8, description: 'Documento Nacional de Identidad' },
+  { name: 'Pasaporte', minSize: 6, size: 12, description: null },
 ];
 
 // db:seed:all re-runs every seeder (no seeder storage), so keep this idempotent.

@@ -10,6 +10,8 @@ export interface StaffSimpleItem {
 
 // Body of POST /api/staff. Creates the user (same fields and rules as POST /api/user, with position required)
 // and its staff record. Staff only keeps department and shiftId; the personal data lives in the user.
+// roleId and email are optional: without roleId the staff member gets the STAFF role (no console access); a role
+// with access requires email.
 // schoolId is required for SUPERADMIN; APP_ADMIN always uses its own school.
 export interface CreateStaffInput extends CreateUserInput {
     department?: unknown;
@@ -20,7 +22,13 @@ export interface CreateStaffInput extends CreateUserInput {
 export interface StaffCreated {
     id: string; // Staff id
     userId: string;
-    invitationSent: boolean;
+    consoleAccess: boolean; // false: STAFF role (no login, no invitation)
+    invitationSent: boolean | null; // null when there is no invitation to send (no console access)
+}
+
+// Result of PUT /api/staff/:id.
+export interface StaffUpdated {
+    invitationSent: boolean | null; // set only when the staff member just got console access and was invited
 }
 
 // Query of GET /api/staff: ?name=&department=&shiftId=&schoolId=&page=&pageSize=
@@ -48,7 +56,7 @@ export interface StaffDetail {
     id: string;
     userId: string;
     name: string;
-    email: string;
+    email: string | null; // null for staff without console access and no email
     phone: string | null;
     position: string | null;
     documentTypeId: string | null;

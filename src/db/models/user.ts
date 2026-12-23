@@ -11,7 +11,7 @@ export default function defineUser(sequelize: Sequelize) {
       id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
       documentTypeId: DataTypes.UUID,
       document: { type: DataTypes.STRING(12), unique: true },
-      email: { type: DataTypes.STRING(160), allowNull: false, unique: true },
+      email: { type: DataTypes.STRING(160), unique: true },
       name: { type: DataTypes.STRING(120), allowNull: false },
       phone: DataTypes.STRING(15),
       position: DataTypes.STRING(80),

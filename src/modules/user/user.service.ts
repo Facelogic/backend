@@ -3,9 +3,10 @@ import { ForeignKeyConstraintError, Op, UniqueConstraintError, type Transaction,
 import { UserStatus } from "../../constants/user-status.ts";
 import { DocumentType, Role, School, sequelize, Session, User } from "../../db/models/index.ts";
 import { isValidEmail, normalizeEmail } from "../../helper/auth.helper.ts";
+import { checkDocumentSize } from "../../helper/document-type.helper.ts";
 import { parsePhone } from "../../helper/phone.helper.ts";
 import { dateOrEmpty, textOrEmpty, USER_STATUS_LABELS, type ExportRow } from "../../helper/export.helper.ts";
-import { toUserStatusKey } from "../../helper/user.helper.ts";
+import { STAFF_ROLE_CODE, toUserStatusKey } from "../../helper/user.helper.ts";
 import { issueInvitation } from "../../helper/invitation.helper.ts";
 import { GUARDIAN_ROLE_CODE } from "../../helper/guardian.helper.ts";
 import type { UserAttributes, UserCreationAttributes, UserInstance } from "../../interfaces/models/user.interface.ts";
@@ -36,43 +37,70 @@ function parsePosition(value: unknown): string | null {
     return position;
 }
 
-// The document number must match the length of its type (DNI 8, Pasaporte 12, ...).
+// The document number must fit the length range of its type (DNI 8, Pasaporte 6–12, ...).
 async function checkDocumentLength(document: string, documentTypeId: string): Promise<void> {
     const type = await DocumentType.findByPk(documentTypeId);
     if (!type) throw new HttpError(400, 'Tipo de documento no encontrado');
-    if (document.length !== type.size) throw new HttpError(400, `${type.name} debe tener ${type.size} caracteres`);
+    checkDocumentSize(document, type);
 }
 
-// Guardian (tutor) accounts belong to the parents' web: this module never lists, edits nor assigns them.
-const HIDDEN_ROLE_CODES = ['SUPERADMIN', GUARDIAN_ROLE_CODE];
+// Guardian (tutor) accounts belong to the parents' web and staff without console access (STAFF) to the staff
+// module: this module never lists, edits nor assigns them.
+const HIDDEN_ROLE_CODES = ['SUPERADMIN', GUARDIAN_ROLE_CODE, STAFF_ROLE_CODE];
 
-async function assertAssignableRole(roleId: string): Promise<void> {
+// Options of the user parsing shared with the staff module.
+// staff: the user of a staff member (POST / PUT /api/staff). Then roleId may be the STAFF role (no console access)
+// and, on create, defaults to it; a STAFF user needs no email (it never logs in nor gets an invitation).
+interface UserParseOptions {
+    requirePosition?: boolean;
+    staff?: boolean;
+}
+
+// Checks the role can be given here and returns its code. STAFF only with options.staff.
+async function assertAssignableRole(roleId: string, { staff = false }: UserParseOptions = {}): Promise<string> {
     const role = await Role.findByPk(roleId, { attributes: ['code'] });
-    if (role?.code === GUARDIAN_ROLE_CODE) throw new HttpError(400, 'El rol de tutor no se puede asignar desde este módulo');
+    if (!role) throw new HttpError(400, 'roleId inválido');
+    if (role.code === GUARDIAN_ROLE_CODE) throw new HttpError(400, 'El rol de tutor no se puede asignar desde este módulo');
+    if (role.code === STAFF_ROLE_CODE && !staff) throw new HttpError(400, 'El rol de personal sin acceso solo se asigna desde Personal');
+    return role.code;
 }
+
+// Id of the STAFF role (staff without console access).
+export async function staffRoleId(): Promise<string> {
+    const role = await Role.findOne({ where: { code: STAFF_ROLE_CODE }, attributes: ['id'] });
+    if (!role) throw new HttpError(500, 'Falta el rol STAFF: ejecuta las migraciones');
+    return role.id;
+}
+
+const EMAIL_REQUIRED = 'El correo electrónico es obligatorio para un rol con acceso a la consola';
 
 // Validates the body of a new user and returns the data to insert (status INVITED, no password).
 // Required: name (full name), email, documentTypeId, document, roleId and schoolId. Optional: phone and position
 // (requirePosition makes position mandatory). A non-SUPERADMIN can only create users for its own school.
-// Shared by POST /api/user and POST /api/staff.
+// Shared by POST /api/user and POST /api/staff. With options.staff roleId defaults to STAFF, and a STAFF user has
+// an optional email and starts ACTIVE (it can't log in anyway: see auth.service); only INVITED users get the invitation.
 export async function parseNewUser(
     input: CreateUserInput,
     currentUser?: UserInstance,
-    { requirePosition = false }: { requirePosition?: boolean } = {},
+    options: UserParseOptions = {},
 ): Promise<UserCreationAttributes> {
+    const { requirePosition = false, staff = false } = options;
     if (!currentUser) throw new HttpError(401, 'No autenticado');
 
     const name = String(input.name ?? '').trim();
     if (!name) throw new HttpError(400, 'El nombre es obligatorio');
     if (name.length > 120) throw new HttpError(400, 'name debe tener como máximo 120 caracteres');
 
-    const email = normalizeEmail(input.email);
-    if (!isValidEmail(email)) throw new HttpError(400, 'Correo electrónico inválido');
+    const email = normalizeEmail(input.email) || null;
+    if (email && !isValidEmail(email)) throw new HttpError(400, 'Correo electrónico inválido');
 
-    const roleId = String(input.roleId ?? '').trim();
+    let roleId = String(input.roleId ?? '').trim();
+    if (!roleId && staff) roleId = await staffRoleId();
     if (!UUID_RE.test(roleId)) throw new HttpError(400, 'roleId inválido');
     if (roleId === process.env.SUPERADMIN_ROLE_ID) throw new HttpError(403, 'No se puede asignar el rol de superadministrador');
-    await assertAssignableRole(roleId);
+    const roleCode = await assertAssignableRole(roleId, options);
+    const consoleAccess = roleCode !== STAFF_ROLE_CODE;
+    if (consoleAccess && !email) throw new HttpError(400, staff ? EMAIL_REQUIRED : 'Correo electrónico inválido');
 
     const schoolId = String(input.schoolId ?? '').trim();
     if (!UUID_RE.test(schoolId)) throw new HttpError(400, 'schoolId inválido');
@@ -90,7 +118,8 @@ export async function parseNewUser(
     const position = parsePosition(input.position);
     if (requirePosition && !position) throw new HttpError(400, 'El cargo (position) es obligatorio');
 
-    return { name, email, documentTypeId, document, phone, position, roleId, schoolId, status: UserStatus.INVITED };
+    const status = consoleAccess ? UserStatus.INVITED : UserStatus.ACTIVE;
+    return { name, email, documentTypeId, document, phone, position, roleId, schoolId, status };
 }
 
 // Inserts a user validated by parseNewUser, translating constraint errors into HTTP errors.
@@ -231,7 +260,7 @@ export async function exportAll(filters: UserListFilters = {}, currentUser?: Use
     });
     return users.map((user) => ({
         'Nombre': user.name,
-        'Correo electrónico': user.email,
+        'Correo electrónico': user.email ?? '',
         'Tipo de documento': user.documentType?.name ?? '',
         'Documento': textOrEmpty(user.document),
         'Teléfono': textOrEmpty(user.phone),
@@ -297,14 +326,20 @@ export async function update(id: string, input: UpdateUserInput): Promise<void> 
 }
 
 // Validates the user fields present in the body and returns the changes (empty when nothing was sent).
-// null or '' clears the optional ones. Shared by PUT /api/user/:id and PUT /api/staff/:id.
-export async function parseUserChanges(user: UserInstance, input: UpdateUserInput): Promise<Partial<UserAttributes>> {
+// null or '' clears the optional ones. Shared by PUT /api/user/:id and PUT /api/staff/:id. With options.staff the
+// role may be STAFF and the email can be cleared, but a role with console access always needs one.
+export async function parseUserChanges(
+    user: UserInstance,
+    input: UpdateUserInput,
+    options: UserParseOptions = {},
+): Promise<Partial<UserAttributes>> {
     const changes: Partial<UserAttributes> = {};
+    const { staff = false } = options;
 
     if (input.email !== undefined) {
         const email = normalizeEmail(input.email);
-        if (!isValidEmail(email)) throw new HttpError(400, 'Correo electrónico inválido');
-        changes.email = email;
+        if (email ? !isValidEmail(email) : !staff) throw new HttpError(400, 'Correo electrónico inválido');
+        changes.email = email || null;
     }
     if (input.name !== undefined) {
         const name = String(input.name ?? '').trim();
@@ -316,8 +351,14 @@ export async function parseUserChanges(user: UserInstance, input: UpdateUserInpu
         const roleId = String(input.roleId ?? '').trim();
         if (!UUID_RE.test(roleId)) throw new HttpError(400, 'roleId inválido');
         if (roleId === process.env.SUPERADMIN_ROLE_ID) throw new HttpError(403, 'No se puede asignar el rol de superadministrador');
-        await assertAssignableRole(roleId);
+        await assertAssignableRole(roleId, options);
         changes.roleId = roleId;
+    }
+    if (staff && (changes.email === null || changes.roleId !== undefined)) {
+        const roleId = changes.roleId ?? user.roleId;
+        const email = changes.email !== undefined ? changes.email : user.email;
+        const role = await Role.findByPk(roleId, { attributes: ['code'] });
+        if (role?.code !== STAFF_ROLE_CODE && !email) throw new HttpError(400, EMAIL_REQUIRED);
     }
     if (input.schoolId !== undefined) changes.schoolId = optionalText(input.schoolId);
     if (input.document !== undefined) changes.document = optionalText(input.document);

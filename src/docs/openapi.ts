@@ -294,7 +294,7 @@ const userWritableFields = {
     description: 'Dígitos con "+" opcional al inicio (6–14 dígitos). Se eliminan espacios, guiones y paréntesis. null o "" lo borra.',
   }),
   position: nullableString({ maxLength: 80, example: 'Coordinadora', description: 'Cargo (opcional). null o "" lo borra.' }),
-  document: nullableString({ description: 'Número de documento; su longitud debe coincidir con el `size` del tipo de documento' }),
+  document: nullableString({ description: 'Número de documento; su longitud debe estar entre `minSize` y `maxSize` del tipo de documento' }),
   documentTypeId: { type: 'string', format: 'uuid', nullable: true },
   roleId: { type: 'string', format: 'uuid', description: 'No puede ser el rol SUPERADMIN' },
   schoolId: { type: 'string', format: 'uuid', nullable: true },
@@ -548,7 +548,7 @@ const openapi = {
           document: {
             type: 'string',
             example: '12345678',
-            description: 'Número de documento; su longitud debe coincidir con el `size` del tipo de documento. Único.',
+            description: 'Número de documento; su longitud debe estar entre `minSize` y `maxSize` del tipo de documento. Único.',
           },
           phone: userWritableFields.phone,
           position: userWritableFields.position,
@@ -564,20 +564,27 @@ const openapi = {
         type: 'object',
         description:
           'Crea el usuario (mismos campos y reglas que POST /api/user, con `position` obligatorio) y su registro de personal. ' +
-          'Staff no guarda nombre, documento, correo, cargo ni colegio: se relaciona con el usuario por `userId` y solo guarda `department`, `shiftId` y `active`.',
-        required: ['name', 'email', 'documentTypeId', 'document', 'roleId', 'position', 'department'],
+          'Staff no guarda nombre, documento, correo, cargo ni colegio: se relaciona con el usuario por `userId` y solo guarda `department`, `shiftId` y `active`. ' +
+          'Sin `roleId` el personal recibe el rol STAFF (sin acceso a la consola: no inicia sesión ni recibe invitación) y `email` es opcional. ' +
+          'Con un rol con acceso (APP_ADMIN, DOOR_STAFF) `email` es obligatorio y se envía la invitación.',
+        required: ['name', 'documentTypeId', 'document', 'position', 'department'],
         properties: {
           name: { type: 'string', maxLength: 120, example: 'Carlos Mendoza Ríos', description: 'Nombre y apellido (se guarda en el usuario)' },
-          email: userWritableFields.email,
+          email: { ...userWritableFields.email, nullable: true, description: 'Obligatorio solo con un rol con acceso a la consola' },
           documentTypeId: { type: 'string', format: 'uuid', description: 'Tipo de documento' },
           document: {
             type: 'string',
             example: '12345678',
-            description: 'Número de documento; su longitud debe coincidir con el `size` del tipo de documento. Único.',
+            description: 'Número de documento; su longitud debe estar entre `minSize` y `maxSize` del tipo de documento. Único.',
           },
           phone: userWritableFields.phone,
           position: { type: 'string', maxLength: 80, example: 'Docente', description: 'Cargo (se guarda en el usuario)' },
-          roleId: userWritableFields.roleId,
+          roleId: {
+            type: 'string',
+            format: 'uuid',
+            nullable: true,
+            description: 'Opcional: APP_ADMIN, DOOR_STAFF o STAFF (GET /api/roles?includeStaff=true). Sin él: STAFF (sin acceso a la consola)',
+          },
           schoolId: {
             type: 'string',
             format: 'uuid',
@@ -605,7 +612,7 @@ const openapi = {
           id: { type: 'string', format: 'uuid', description: 'Id del personal (Staff)' },
           userId: { type: 'string', format: 'uuid' },
           name: { type: 'string' },
-          email: { type: 'string', format: 'email' },
+          email: nullableString({ format: 'email', description: 'null en personal sin acceso a la consola y sin correo' }),
           phone: nullableString(),
           position: nullableString({ description: 'Cargo' }),
           documentTypeId: nullableString({ format: 'uuid' }),
@@ -628,10 +635,13 @@ const openapi = {
         description:
           'Solo se modifican los campos enviados, en una transacción. name, email, phone, position, documentTypeId, document y roleId ' +
           'se guardan en el usuario (mismas reglas que PUT /api/user/{id}, pero `position` no se puede borrar); department y shiftId en Staff. ' +
+          'roleId puede ser STAFF (sin acceso) y el correo se puede borrar mientras el rol sea STAFF; un rol con acceso exige correo. ' +
+          'Al pasar a STAFF se descartan las invitaciones pendientes y se cierran sus sesiones (no puedes quitarte el acceso a ti mismo). ' +
+          'Al pasar de STAFF a un rol con acceso, si nunca creó contraseña queda INVITED y se le envía la invitación (`invitationSent` en la respuesta). ' +
           'El colegio no se puede cambiar.',
         properties: {
           name: { type: 'string', maxLength: 120 },
-          email: userWritableFields.email,
+          email: { ...userWritableFields.email, nullable: true, description: 'null o "" lo borra (solo con rol STAFF)' },
           phone: userWritableFields.phone,
           position: { type: 'string', maxLength: 80, example: 'Docente', description: 'Cargo (no se puede dejar vacío)' },
           documentTypeId: userWritableFields.documentTypeId,
@@ -645,7 +655,7 @@ const openapi = {
         type: 'object',
         description:
           'Solo se modifican los campos enviados; null o "" borra los opcionales. Si se envía document o documentTypeId, ' +
-          'la longitud del documento se valida contra el `size` de su tipo. Para solo activar/desactivar usar PATCH /api/user/{id}/status.',
+          'la longitud del documento se valida contra `minSize` / `maxSize` de su tipo. Para solo activar/desactivar usar PATCH /api/user/{id}/status.',
         properties: {
           ...userWritableFields,
           status: { type: 'integer', enum: [0, 1, 2], description: '0 = DISABLED, 1 = ACTIVE, 2 = INVITED' },
@@ -1484,7 +1494,8 @@ const openapi = {
             type: 'boolean',
             default: false,
             description:
-              'true si ya se avisó a los apoderados: se registra una notificación EXIT por cada apoderado con autorización vigente y receivesNotifications',
+              'true = avisar ahora a los apoderados: el backend envía (Web Push) y registra una notificación EXIT (UNAUTHORIZED_ALERT si el retiro es DENIED) ' +
+              'a cada apoderado con autorización vigente y receivesNotifications. false o ausente = no se avisa a nadie.',
           },
         },
       },
@@ -1513,8 +1524,34 @@ const openapi = {
             type: 'boolean',
             default: false,
             description:
-              'true si ya se avisó a los apoderados: se registra una notificación EXIT por cada apoderado con autorización vigente y receivesNotifications',
+              'true = avisar ahora a los apoderados: el backend envía (Web Push) y registra una notificación EXIT (UNAUTHORIZED_ALERT si el retiro es DENIED) ' +
+              'a cada apoderado con autorización vigente y receivesNotifications. false o ausente = no se avisa a nadie.',
           },
+        },
+      },
+      UncollectedRow: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid', description: 'Id del alumno' },
+          name: { type: 'string', example: 'Rojas, Ana', description: 'Apellidos, Nombres' },
+          grade: { type: 'string', example: '5.° B Primaria', description: 'Grado, sección y nivel de su aula' },
+          exit: { type: 'string', example: '13:00', description: 'Hora de salida (endTime de su horario)' },
+          waiting: { type: 'string', example: '40 min', description: 'Tiempo desde la hora de salida' },
+          notes: { type: 'array', items: { type: 'string' }, example: ['Se envió el recordatorio a las 13:30'], description: 'Recordatorios enviados hoy' },
+          call: {
+            type: 'object',
+            nullable: true,
+            description: 'Tutor principal (isPrimaryGuardian) con autorización vigente; null si no tiene',
+            properties: { name: { type: 'string', example: 'Lucía Rojas' }, mobile: nullableString({ example: '987654321' }) },
+          },
+        },
+      },
+      UncollectedList: {
+        type: 'object',
+        properties: {
+          date: { type: 'string', format: 'date-time', description: 'Momento de la consulta' },
+          reminder: { type: 'integer', nullable: true, example: 30, description: 'Minutos del recordatorio automático; null si está apagado' },
+          rows: { type: 'array', items: ref('UncollectedRow') },
         },
       },
       PickupCreated: {
@@ -1523,7 +1560,7 @@ const openapi = {
           id: { type: 'string', format: 'uuid' },
           code: { type: 'string', example: 'RET-20261122-000015' },
           photoType: { type: 'string', enum: ['FACE_VALIDATION', 'QR_SCAN', 'EXIT'], nullable: true },
-          notifiedGuardians: { type: 'integer', description: 'Apoderados registrados como notificados' },
+          notifiedGuardians: { type: 'integer', description: 'Apoderados avisados (0 si guardianNotified no era true)' },
         },
       },
       StationPickupCreated: {
@@ -1724,7 +1761,10 @@ const openapi = {
           'Registro manual. El turno se elige al registrar la asistencia (no depende del personal); tardanza, horas trabajadas y horas extra se calculan con él (hora de Lima): ' +
           'tardanza solo en turnos FIXED, cuando la demora supera graceMin (cuenta toda la demora); el refrigerio (breakDeductionMin) ' +
           'se descuenta si la asistencia lo cubre completo; horas extra (si countOvertime) = minutos después de endTime en FIXED, ' +
-          'o tiempo trabajado por encima del programado en FLEXIBLE. No se permite cruzarse con otra asistencia del mismo personal.',
+          'o tiempo trabajado por encima del programado en FLEXIBLE con horario (FLEXIBLE sin horario no tiene horas extra). ' +
+          'En un turno nocturno (endTime < startTime) la salida y el refrigerio posteriores a la medianoche caen al día siguiente, y ' +
+          'una entrada después de la medianoche (antes de endTime) cuenta para el turno que empezó el día anterior (`date` es ese día). ' +
+          'No se permite cruzarse con otra asistencia del mismo personal.',
         properties: {
           staffId: { type: 'string', format: 'uuid' },
           shiftId: { type: 'string', format: 'uuid', description: 'Turno de esta asistencia (del mismo colegio)' },
@@ -1855,14 +1895,16 @@ const openapi = {
         required: ['name', 'type'],
         description:
           'El colegio se toma de la sesión (APP_ADMIN); SUPERADMIN debe enviar schoolId. ' +
-          'FLEXIBLE exige startTime y endTime (en FIXED son opcionales, pero van juntos). ' +
+          'FIXED exige startTime y endTime. FLEXIBLE es marcado libre (sin tardanza): startTime y endTime son opcionales (van juntos); ' +
+          'sin ellos solo se suman las horas trabajadas, con ellos se calculan horas extra sobre la duración programada. ' +
+          'endTime < startTime es un turno que cruza la medianoche (sale al día siguiente, p. ej. 22:00–06:00); endTime no puede ser igual a startTime. ' +
           'Si includesBreak es true son obligatorios breakStart, breakEnd y breakDeductionMin; ' +
-          'el refrigerio debe estar dentro del horario y los minutos no pueden superar la duración del refrigerio.',
+          'el refrigerio debe estar dentro del horario (en un turno nocturno puede caer después de la medianoche) y los minutos no pueden superar la duración del refrigerio.',
         properties: {
           name: { type: 'string', maxLength: 60, example: 'Administrativo mañana' },
           type: { type: 'string', enum: ['FIXED', 'FLEXIBLE'] },
-          startTime: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', example: '07:30', description: 'Hora de entrada (HH:mm)' },
-          endTime: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', example: '16:00', description: 'Hora de salida (HH:mm)' },
+          startTime: { type: 'string', nullable: true, pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', example: '07:30', description: 'Hora de entrada (HH:mm). Obligatoria en FIXED' },
+          endTime: { type: 'string', nullable: true, pattern: '^([01]\\d|2[0-3]):[0-5]\\d$', example: '16:00', description: 'Hora de salida (HH:mm); menor que startTime = sale al día siguiente. Obligatoria en FIXED' },
           includesBreak: { type: 'boolean', default: false, description: 'Incluye refrigerio' },
           breakStart: { type: 'string', example: '12:30', description: 'Inicio del refrigerio (HH:mm)' },
           breakEnd: { type: 'string', example: '13:30', description: 'Fin del refrigerio (HH:mm)' },
@@ -2035,7 +2077,9 @@ const openapi = {
         properties: {
           id: { type: 'string', format: 'uuid' },
           name: { type: 'string', example: 'DNI' },
-          size: { type: 'integer', example: 8, description: 'Longitud exacta del número de documento' },
+          minSize: { type: 'integer', example: 6, description: 'Longitud mínima del número de documento' },
+          maxSize: { type: 'integer', example: 12, description: 'Longitud máxima del número de documento' },
+          size: { type: 'integer', example: 12, deprecated: true, description: 'Igual a maxSize (se mantiene por compatibilidad); usa minSize / maxSize' },
           description: nullableString(),
         },
       },
@@ -2765,7 +2809,7 @@ const openapi = {
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
           404: errorResponse('Tutor u horario no encontrado en el colegio'),
-          409: errorResponse('Ya existe un aula con ese nombre en el colegio'),
+          409: errorResponse('Ya existe un aula con ese nombre, o con el mismo nivel, grado y sección, en el colegio (p. ej. "Ya existe el aula 5.° QA de Secundaria")'),
         },
       },
     },
@@ -2799,13 +2843,15 @@ const openapi = {
           401: unauthorized,
           403: forbidden,
           404: errorResponse('Aula, tutor u horario no encontrado (o de otro colegio)'),
-          409: errorResponse('Nombre repetido en el colegio o capacidad menor que los alumnos activos'),
+          409: errorResponse('Nombre o nivel + grado + sección repetidos en el colegio, o capacidad menor que los alumnos activos'),
         },
       },
       delete: {
         tags: ['Classrooms'],
         summary: 'Eliminar aula',
-        description: 'Eliminación definitiva. No se permite mientras el aula tenga alumnos (activos o inactivos).',
+        description:
+          'Eliminación definitiva. No se permite mientras el aula tenga alumnos activos; los alumnos eliminados (inactivos) que ' +
+          'aún la tenían quedan sin aula (su historial de llegadas y recojos se conserva).',
         security: bearer,
         parameters: [idParam],
         responses: {
@@ -2813,7 +2859,7 @@ const openapi = {
           401: unauthorized,
           403: forbidden,
           404: errorResponse('Aula no encontrada (o de otro colegio)'),
-          409: errorResponse('El aula tiene alumnos'),
+          409: errorResponse('El aula tiene alumnos activos'),
         },
       },
     },
@@ -2896,7 +2942,7 @@ const openapi = {
         summary: 'Actualizar turno',
         description:
           'Solo se cambian los campos enviados; el resultado se valida con las mismas reglas que al crear ' +
-          '(p. ej. pasar a FLEXIBLE exige horas; includesBreak false borra el refrigerio). schoolId se ignora.',
+          '(p. ej. pasar a FIXED exige horas; startTime y endTime en null quitan el horario de un FLEXIBLE; includesBreak false borra el refrigerio). schoolId se ignora.',
         security: bearer,
         parameters: [idParam],
         requestBody: { required: true, content: json('ShiftRequest') },
@@ -2972,6 +3018,24 @@ const openapi = {
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
           404: errorResponse('Estudiante no encontrado (o de otro colegio)'),
           415: errorResponse('La foto no es jpg, png o webp'),
+        },
+      },
+    },
+    '/api/pickups/uncollected': {
+      get: {
+        tags: ['Pickups'],
+        summary: 'Alumnos sin recoger',
+        description:
+          'Alumnos que llegaron hoy (Arrival), cuya hora de salida ya pasó y que aún no tienen recojo hoy (uno DENIED no cuenta). ' +
+          'La hora de salida es el endTime del horario activo que aplica hoy y está relacionado con su aula habilitada (con varios, el que termina más tarde). ' +
+          'Ordenados por mayor espera. SUPERADMIN debe enviar schoolId; los demás roles usan su colegio.',
+        security: bearer,
+        parameters: [query('schoolId', { type: 'string', format: 'uuid' }, 'Solo SUPERADMIN')],
+        responses: {
+          200: ok('Alumnos sin recoger', ref('UncollectedList')),
+          400: errorResponse('schoolId faltante o inválido (SUPERADMIN)'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
         },
       },
     },
@@ -3095,9 +3159,10 @@ const openapi = {
         tags: ['Staff'],
         summary: 'Crear personal',
         description:
-          'Crea el usuario (INVITED, sin contraseña) y el registro de personal relacionado por `userId`, en una sola transacción. ' +
-          'Luego se envía el correo de invitación; `invitationSent` es false si no se pudo enviar ' +
-          '(reintentar con POST /api/user/{userId}/invitation). Solo SUPERADMIN y APP_ADMIN.',
+          'Crea el usuario (sin contraseña) y el registro de personal relacionado por `userId`, en una sola transacción. ' +
+          'Con un rol con acceso el usuario queda INVITED y se le envía el correo de invitación; `invitationSent` es false si no se pudo enviar ' +
+          '(reintentar con POST /api/user/{userId}/invitation). Sin roleId (rol STAFF, sin acceso) queda ACTIVE, `consoleAccess` es false ' +
+          'e `invitationSent` null. Solo SUPERADMIN y APP_ADMIN.',
         security: bearer,
         requestBody: { required: true, content: json('CreateStaffRequest') },
         responses: {
@@ -3107,12 +3172,13 @@ const openapi = {
               'application/json': {
                 schema: {
                   type: 'object',
-                  required: ['status', 'data', 'userId', 'invitationSent'],
+                  required: ['status', 'data', 'userId', 'consoleAccess', 'invitationSent'],
                   properties: {
                     status: { type: 'boolean', example: true },
                     data: { type: 'string', format: 'uuid', description: 'Id del personal (Staff)' },
                     userId: { type: 'string', format: 'uuid', description: 'Id del usuario creado' },
-                    invitationSent: { type: 'boolean', example: true },
+                    consoleAccess: { type: 'boolean', example: false, description: 'false = rol STAFF (no inicia sesión)' },
+                    invitationSent: { type: 'boolean', nullable: true, example: null, description: 'null si no hay invitación (sin acceso)' },
                   },
                 },
               },
@@ -3173,8 +3239,22 @@ const openapi = {
         parameters: [idParam],
         requestBody: { required: true, content: json('UpdateStaffRequest') },
         responses: {
-          200: okId('Id del personal actualizado'),
-          400: errorResponse('Datos inválidos, documento con longitud incorrecta o intento de cambiar el colegio'),
+          200: {
+            description: 'Id del personal actualizado; `invitationSent` solo cuando acaba de recibir acceso y se le invitó',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    status: { type: 'boolean', example: true },
+                    data: { type: 'string', format: 'uuid' },
+                    invitationSent: { type: 'boolean' },
+                  },
+                },
+              },
+            },
+          },
+          400: errorResponse('Datos inválidos, rol con acceso sin correo, documento con longitud incorrecta o intento de cambiar el colegio'),
           401: unauthorized,
           403: errorResponse('Rol sin permiso o intento de asignar el rol SUPERADMIN'),
           404: errorResponse('Personal o turno no encontrado (o de otro colegio)'),
@@ -4728,7 +4808,9 @@ const openapi = {
       get: {
         tags: ['Roles'],
         summary: 'Listar roles asignables (excluye SUPERADMIN y GUARDIAN)',
+        description: 'STAFF (personal sin acceso a la consola) solo se asigna desde Personal: se incluye con ?includeStaff=true.',
         security: bearer,
+        parameters: [query('includeStaff', { type: 'boolean', default: false }, 'Incluir el rol STAFF (formulario de personal)')],
         responses: {
           200: ok('Roles activos ordenados por nombre', { type: 'array', items: ref('RoleItem') }),
           401: unauthorized,

@@ -20,6 +20,9 @@ export function buildAcceptUrl(token: string): string {
 // Creates a fresh invitation for the user (previous pending ones are discarded, so only the
 // latest link works) and emails it. Only the token hash is stored.
 export async function issueInvitation(user: UserInstance): Promise<void> {
+  // Staff without console access (role STAFF) may have no email; they are never invited.
+  if (!user.email) throw new Error('El usuario no tiene correo electrónico');
+  const email = user.email;
   const { ttlHours } = config.invitation;
   const token = generateToken();
   // Built first: a missing or invalid FRONTEND_URL must not discard the pending invitation.
@@ -39,7 +42,7 @@ export async function issueInvitation(user: UserInstance): Promise<void> {
 
   await sendInvitationEmail({
     name: user.name,
-    email: user.email,
+    email,
     roleName: role?.name ?? null,
     schoolName: school?.name ?? null,
     acceptUrl,

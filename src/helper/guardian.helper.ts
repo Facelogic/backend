@@ -9,6 +9,7 @@ import { generateReadableCode, normalizeReadableCode } from '../utils/code.util.
 import { parseBoolean } from '../utils/parse.util.ts';
 import { isUuid } from '../utils/text.util.ts';
 import { hashToken, isValidEmail, normalizeEmail } from './auth.helper.ts';
+import { checkDocumentSize, DOCUMENT_SIZE_ATTRIBUTES } from './document-type.helper.ts';
 import { parsePhone } from './phone.helper.ts';
 
 // Data of the person (shared by every student the guardian is linked to). When the guardian already has an account,
@@ -60,14 +61,14 @@ export function parseGuardianChanges(input: GuardianUpdateInput, partial: boolea
     return changes;
 }
 
-// The document must match the length of its type (DNI 8, ...). On update only checked when one of the two changes.
+// The document must fit the length range of its type (DNI 8, Pasaporte 6–12, ...). On update only checked when one of the two changes.
 export async function checkGuardianDocument(changes: GuardianChanges, current?: GuardianInstance): Promise<void> {
     if (changes.document === undefined && changes.documentTypeId === undefined) return;
     const document = changes.document ?? current!.document;
     const documentTypeId = changes.documentTypeId ?? current!.documentTypeId;
-    const type = await DocumentType.findByPk(documentTypeId, { attributes: ['id', 'name', 'size'] });
+    const type = await DocumentType.findByPk(documentTypeId, { attributes: [...DOCUMENT_SIZE_ATTRIBUTES] });
     if (!type) throw new HttpError(400, 'Tipo de documento no encontrado');
-    if (document.length !== type.size) throw new HttpError(400, `${type.name} debe tener ${type.size} caracteres`);
+    checkDocumentSize(document, type);
 }
 
 // Translates the unique violations of Guardian (schoolId, document) and User (email / document) into a 409.

@@ -23,7 +23,7 @@ Cada alumno puede tener **tutores** y **adultos autorizados**. Ambos se guardan 
 
 ## Reglas
 
-- El `document` debe tener la longitud que define su tipo (DNI: 8, Pasaporte: 12), igual que en los alumnos.
+- El `document` debe tener una longitud dentro del rango de su tipo (`minSize`–`maxSize`; DNI: 8, Pasaporte: 6 a 12), igual que en los alumnos.
 - Si el colegio ya tiene una persona con ese documento, se reutiliza y se actualizan su nombre, correo, teléfono y permisos de foto. Si ese documento está registrado con otro tipo, se responde 409.
 - Si la persona ya está vinculada al alumno, se responde 409. Si su vínculo había sido revocado, se restaura con los datos nuevos.
 - `name`, `documentTypeId`, `document`, `email`, `phone`, `receivesPhotos` e `imageUseAuthorized` son datos de la persona: cambian para todos sus alumnos

@@ -8,7 +8,8 @@ export default function defineDocumentType(sequelize: Sequelize) {
         {
             id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 },
             name: { type: DataTypes.STRING(60), allowNull: false, unique: true },
-            size: { type: DataTypes.SMALLINT, allowNull: false },
+            minSize: { type: DataTypes.SMALLINT, allowNull: false },
+            size: { type: DataTypes.SMALLINT, allowNull: false }, // maximum length
             description: DataTypes.STRING(255),
         },
         { tableName: 'DocumentType' },
