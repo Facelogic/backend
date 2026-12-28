@@ -3,6 +3,12 @@ import 'dotenv/config';
 const env = process.env;
 const isProduction = env.NODE_ENV === 'production';
 
+// Without them the API works, but its emails or their links don't. Logged at startup instead of failing on the first request.
+if (isProduction) {
+  const missing = ['FRONTEND_URL', 'GUARDIAN_PORTAL_URL', 'BREVO_API_KEY', 'MAIL_SENDER_EMAIL'].filter((name) => !env[name]?.trim());
+  if (missing.length) console.error(`[config] Faltan variables de entorno: ${missing.join(', ')}. Los correos o sus enlaces no funcionarán`);
+}
+
 export default {
   env: env.NODE_ENV || 'development',
   port: Number(env.PORT) || 3000,

@@ -54,6 +54,16 @@ export async function listReminders(req: Request<StudentParams>, res: Response) 
     res.status(200).json({ status: true, data });
 }
 
+export async function answerOnMyWay(req: Request<StudentParams>, res: Response) {
+    const data = await messagesService.answerOnMyWay(req.params.studentId, req.user);
+    res.status(200).json({ status: true, data });
+}
+
+export async function listHistoryDays(req: Request<StudentParams>, res: Response) {
+    const data = await messagesService.listHistoryDays(req.params.studentId, req.query, req.user);
+    res.status(200).json({ status: true, data });
+}
+
 export async function listHistory(req: Request<StudentParams>, res: Response) {
     const data = await messagesService.listHistory(req.params.studentId, req.query, req.user);
     res.status(200).json({ status: true, data });

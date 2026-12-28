@@ -48,6 +48,21 @@ async function checkDocumentLength(document: string, documentTypeId: string): Pr
 // module: this module never lists, edits nor assigns them.
 const HIDDEN_ROLE_CODES = ['SUPERADMIN', GUARDIAN_ROLE_CODE, STAFF_ROLE_CODE];
 
+// Users shown by this module: a visible role and an active school. Shared by list, exportAll and countByStatus, so
+// the numbers of the dashboard always match the list.
+const visibleRole = (attributes: string[]) => ({
+    model: Role, as: 'role', attributes, required: true, where: { status: 1, code: { [Op.notIn]: HIDDEN_ROLE_CODES } },
+});
+const activeSchool = (attributes: string[]) => ({
+    model: School, as: 'school', attributes, required: true, where: { status: 1 },
+});
+
+// Number of users of every school in each status, with the same scope as list (GET /api/dashboard/user-summary).
+export async function countByStatus(): Promise<Map<UserStatus, number>> {
+    const groups = await User.count({ include: [visibleRole([]), activeSchool([])], group: ['User.status'] });
+    return new Map(groups.map((group) => [Number(group.status) as UserStatus, Number(group.count)]));
+}
+
 // Options of the user parsing shared with the staff module.
 // staff: the user of a staff member (POST / PUT /api/staff). Then roleId may be the STAFF role (no console access)
 // and, on create, defaults to it; a STAFF user needs no email (it never logs in nor gets an invitation).
@@ -222,10 +237,7 @@ export async function list(filters: UserListFilters = {}, currentUser?: UserInst
     try {
         const { rows, count } = await User.findAndCountAll({
             where: { [Op.and]: conditions },
-            include: [
-                { model: Role, as: 'role', attributes: ['code'], required: true, where: { status: 1, code: { [Op.notIn]: HIDDEN_ROLE_CODES } } },
-                { model: School, as: 'school', attributes: ['name'], required: true, where: { status: 1 } },
-            ],
+            include: [visibleRole(['code']), activeSchool(['name'])],
             order: [['createdAt', 'ASC'], ['id', 'ASC']],
             distinct: true,
             limit,
@@ -246,14 +258,8 @@ export async function exportAll(filters: UserListFilters = {}, currentUser?: Use
     const users = await User.findAll({
         where: { [Op.and]: conditions },
         include: [
-            {
-                model: Role,
-                as: 'role',
-                attributes: ['name', 'code'],
-                required: true,
-                where: { status: 1, code: { [Op.notIn]: HIDDEN_ROLE_CODES } },
-            },
-            { model: School, as: 'school', attributes: ['name'], required: true, where: { status: 1 } },
+            visibleRole(['name', 'code']),
+            activeSchool(['name']),
             { model: DocumentType, as: 'documentType', attributes: ['name'] },
         ],
         order: [['name', 'ASC'], ['id', 'ASC']],

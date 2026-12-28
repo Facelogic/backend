@@ -303,8 +303,12 @@ const RESET_COOLDOWN_MS = 60 * 1000;
 const FORGOT_MESSAGE = 'Si el correo pertenece a una cuenta, te enviamos un enlace para cambiar la contraseña';
 
 function buildResetUrl(token: string): string {
-    if (!config.guardianPortal.url) throw new Error('GUARDIAN_PORTAL_URL no está configurado');
-    const url = new URL(RESET_PATH, config.guardianPortal.url);
+    const base = config.guardianPortal.url;
+    if (!URL.canParse(RESET_PATH, base)) {
+        console.error('[config] GUARDIAN_PORTAL_URL falta o no es una URL válida: no se puede enviar el enlace de recuperación');
+        throw new HttpError(503, 'La recuperación de contraseña no está disponible por el momento, comunícate con el colegio');
+    }
+    const url = new URL(RESET_PATH, base);
     url.hash = new URLSearchParams({ token }).toString();
     return url.toString();
 }
@@ -319,6 +323,9 @@ async function findGuardianUser(email: string) {
 export async function forgotPassword(input: { email?: unknown }): Promise<{ message: string }> {
     const email = normalizeEmail(input.email);
     if (!email) throw new HttpError(400, 'email es obligatorio');
+    // Before looking for the account: a configuration error must not reveal which emails have one.
+    const token = generateToken();
+    const resetUrl = buildResetUrl(token);
     const user = await findGuardianUser(email);
     if (!user) return { message: FORGOT_MESSAGE };
 
@@ -329,11 +336,9 @@ export async function forgotPassword(input: { email?: unknown }): Promise<{ mess
     if (recent) return { message: FORGOT_MESSAGE };
 
     const { passwordResetTtlMinutes } = config.guardianPortal;
-    const token = generateToken();
-    const resetUrl = buildResetUrl(token);
     // Only the latest link works.
     await PasswordReset.destroy({ where: { userId: user.id, usedAt: null } });
-    await PasswordReset.create({
+    const reset = await PasswordReset.create({
         userId: user.id,
         tokenHash: hashToken(token),
         expiresAt: new Date(Date.now() + passwordResetTtlMinutes * 60_000),
@@ -342,6 +347,8 @@ export async function forgotPassword(input: { email?: unknown }): Promise<{ mess
         await sendPasswordResetEmail({ name: user.name, email, resetUrl, expiresInMinutes: passwordResetTtlMinutes });
     } catch (err) {
         console.error('Failed to send the password reset email:', err);
+        // Otherwise a retry within the cooldown would answer that the link was sent.
+        await reset.destroy();
         throw new HttpError(502, 'No se pudo enviar el correo, inténtalo más tarde');
     }
     return { message: FORGOT_MESSAGE };

@@ -130,7 +130,8 @@ Después, el padre inicia sesión con el **correo** que se le mostró y su contr
 | 400 | Falta `email` / `token`, contraseña de menos de 8 caracteres o `confirmPassword` distinta. |
 | 404 | El enlace no existe. |
 | 410 | El enlace ya se usó, venció, o la cuenta no está activa. |
-| 502 | No se pudo enviar el correo (`/password/forgot`). |
+| 502 | No se pudo enviar el correo (`/password/forgot`). Se puede reintentar enseguida. |
+| 503 | Falta configurar `GUARDIAN_PORTAL_URL` en el servidor (`/password/forgot`). |
 
 Separación del panel del colegio:
 
@@ -568,6 +569,23 @@ Recojos del alumno (sin los `DENIED`), del más reciente al más antiguo, pagina
 `pickedUpBy`, `relationship`, `method`, `validation` / `validationLabel`, `station`, `photoUrl` (mismas reglas que en
 `/status`) y `recognition: { answer, answeredAt }` del usuario.
 
+### `GET /students/:studentId/history/days`
+
+Historial **por día**, con la entrada y los recojos. Mismos filtros que `/history`, pero `page` / `pageSize` cuentan
+días. Sin fechas devuelve los últimos 30 días (con `pageSize=30` caben en una página).
+
+```json
+{
+  "date": "2026-12-22",
+  "arrival": { "time": "07:45", "occurredAt": "2026-12-22T12:45:00.000Z", "droppedOffBy": "Rosa Ramos", "method": "QR", "station": null },
+  "pickups": [ { "pickupId": "…", "time": "13:42", "pickedUpBy": "Jorge Ramírez Soto", "…": "igual que en /history" } ]
+}
+```
+
+- `arrival`: primera entrada del día; `null` si no se registró. `droppedOffBy` puede ser `null`.
+- `pickups`: del más reciente al más antiguo, sin los `DENIED`; `[]` si nadie registró la salida.
+- Los días sin entrada ni recojo no aparecen.
+
 ### `GET /students/:studentId/unauthorized-attempts`
 
 **Solo tutores.** Recojos que el colegio rechazó (`DENIED`): alguien intentó recoger al alumno y no se le permitió.
@@ -587,6 +605,9 @@ Recordatorios de recojo del alumno en un día (`?date=YYYY-MM-DD`, por defecto h
     "settings": { "enabled": true, "pickupWindowMinutes": 30, "firstAfterMinutes": 30, "intervalMinutes": 30, "total": 3 },
     "exitTime": "13:00",
     "firstReminderTime": "14:00",
+    "onMyWay": [
+      { "guardianId": "…", "name": "Lucía Rojas", "relationship": "Madre", "byMe": false, "respondedAt": "2026-12-11T19:05:00.000Z", "time": "14:05" }
+    ],
     "items": [
       { "attemptNumber": 1, "total": 3, "sentAt": "2026-12-11T19:00:00.000Z", "time": "14:00", "receivedByMe": true, "notificationId": "…", "delivered": true, "read": false }
     ]
@@ -598,12 +619,23 @@ Recordatorios de recojo del alumno en un día (`?date=YYYY-MM-DD`, por defecto h
   `receivesNotifications`).
 - `exitTime` y `firstReminderTime` solo se calculan para hoy; `firstReminderTime` es `null` si el colegio no envía
   recordatorios o el alumno no tiene clases.
+- `onMyWay`: quiénes respondieron "Ya voy en camino" ese día; `[]` si nadie.
+
+### `POST /students/:studentId/reminders/on-my-way`
+
+Responde "Ya voy en camino" al recordatorio de hoy. Sin cuerpo; devuelve la respuesta guardada, con la forma de un
+elemento de `onMyWay`.
+
+- Detiene los recordatorios siguientes de ese día para **todos** los tutores del alumno.
+- El colegio lo ve en las notas de `GET /api/pickups/uncollected`.
+- Repetirlo devuelve la primera respuesta. No se puede deshacer.
+- 409 si el usuario no recibió hoy un recordatorio de ese alumno, o si ya fue recogido.
 
 ## Configuración
 
 | Variable | Por defecto | |
 |---|---|---|
-| `GUARDIAN_PORTAL_URL` | `http://localhost:5174` (desarrollo) | Dominio de la web de padres; el correo enlaza a `/registro`. |
+| `GUARDIAN_PORTAL_URL` | `http://localhost:5174` (desarrollo) | Dominio de la web de padres, con `https://`; los correos enlazan a `/registro` y `/recuperar`. **Obligatoria en producción.** |
 | `GUARDIAN_INVITATION_TTL_HOURS` | `72` | Vigencia del código de invitación. |
 | `GUARDIAN_INVITATION_MAX_ATTEMPTS` | `5` | Intentos fallidos antes de anular el código. |
 | `GUARDIAN_AUTH_COOKIE_NAME` | `guardian_session` | Cookie de sesión del portal. |

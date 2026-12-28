@@ -1,13 +1,14 @@
-import { Op, QueryTypes } from "sequelize";
+import { QueryTypes } from "sequelize";
 import { SchoolStatus } from "../../constants/school-status.ts";
 import { StationStatus } from "../../constants/station-status.ts";
 import { UserStatus } from "../../constants/user-status.ts";
-import { Notification, School, sequelize, Station, User } from "../../db/models/index.ts";
+import { Notification, School, sequelize, Station } from "../../db/models/index.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import type { AttendanceSummary, PickupSummary, SchoolSummary, StationSummary, UserSummary } from "../../interfaces/dashboard.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import { LIMA_TIME_ZONE, limaDate, limaDayStart, limaIsoDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
+import { countByStatus } from "../user/user.service.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -29,20 +30,14 @@ export async function schoolSummary(): Promise<SchoolSummary> {
     return { totalSchools, photoNotifications, inactiveStations, stationsNeedingAttention };
 }
 
-// User accounts by status, without the SUPERADMIN ones (same scope as GET /api/user):
-// active = ACTIVE, pending = INVITED, inactive = DISABLED.
+// User accounts by status, with the same scope as GET /api/user: without SUPERADMIN, GUARDIAN nor STAFF accounts and
+// only of active schools. active = ACTIVE, pending = INVITED, inactive = DISABLED.
 export async function userSummary(): Promise<UserSummary> {
-    const notSuperadmin = { roleId: { [Op.ne]: process.env.SUPERADMIN_ROLE_ID } };
-    const countWith = (status: UserStatus) => User.count({ where: { ...notSuperadmin, status } });
-
-    const [total, active, pending, inactive] = await Promise.all([
-        User.count({ where: notSuperadmin }),
-        countWith(UserStatus.ACTIVE),
-        countWith(UserStatus.INVITED),
-        countWith(UserStatus.DISABLED),
-    ]);
-
-    return { total, active, pending, inactive };
+    const counts = await countByStatus();
+    const active = counts.get(UserStatus.ACTIVE) ?? 0;
+    const pending = counts.get(UserStatus.INVITED) ?? 0;
+    const inactive = counts.get(UserStatus.DISABLED) ?? 0;
+    return { total: active + pending + inactive, active, pending, inactive };
 }
 
 // Stations by status.

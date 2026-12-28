@@ -62,6 +62,7 @@ Un alumno recibe un recordatorio cuando se cumple todo lo siguiente:
 - Está **activo** (`Student.active`) y asignado a un **aula habilitada** (`Classroom.status = 1`).
 - Su aula está vinculada (`ClassroomSchedule`) a un **horario activo** (`Schedule.status = 1`) que **aplica hoy**: hoy es uno de sus `days` y, si es temporal, está dentro de `startDate`–`endDate`.
 - **No tiene recojo registrado hoy**: no hay `Pickup` con `occurredAt` de hoy y estado `AUTHORIZED` o `MANUAL`. Un recojo `DENIED` **no** cuenta como recogido.
+- **Ningún tutor respondió hoy "Ya voy en camino"** (`Notification.response = 'ON_MY_WAY'` en un `REMINDER` de hoy).
 - Ya le toca el siguiente recordatorio (§3) y no ha llegado al máximo.
 
 **Varios horarios el mismo día:** si el aula del alumno tiene más de un horario que aplica hoy, se usa el que **termina más tarde**.
@@ -135,6 +136,7 @@ El intervalo de `server.ts` solo corre con un servidor que se mantiene encendido
 |---|---|
 | `reminderEnabled = false` | No se envía ningún recordatorio en ese colegio. |
 | Alumno recogido a las 14:10 (tras el recordatorio 1) | Recibió el 1/3; no recibe más. |
+| Un tutor responde "Ya voy en camino" a las 14:05 | No se envían más recordatorios ese día a nadie, aunque luego no llegue. |
 | Recojo `DENIED` a las 13:20 | Sigue contando como no recogido; recibe los recordatorios. |
 | `reminderRepeats = 0` | Solo se envía el primer recordatorio (1/1). |
 | Horario inactivo, eliminado o temporal vencido | No genera recordatorios. |

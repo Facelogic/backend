@@ -1,28 +1,33 @@
-import { Op, type WhereOptions } from "sequelize";
+import { Op, QueryTypes, type WhereOptions } from "sequelize";
 import { NotificationType } from "../../db/models/enums.ts";
-import { Authorization, Guardian, Notification, Pickup, PickupReview, SchoolSettings, Station, Student } from "../../db/models/index.ts";
+import { Arrival, Authorization, Guardian, Notification, Pickup, PickupReview, SchoolSettings, sequelize, Station, Student } from "../../db/models/index.ts";
 import { messageText } from "../../helper/notification-message.helper.ts";
 import type {
     GuardianMessage,
+    HistoryDay,
+    OnMyWayAnswer,
     PickupHistoryItem,
     UnauthorizedAttemptItem,
 } from "../../interfaces/guardian-portal.interface.ts";
+import type { ArrivalInstance } from "../../interfaces/models/arrival.interface.ts";
 import type { NotificationAttributes, NotificationInstance } from "../../interfaces/models/notification.interface.ts";
 import type { PickupAttributes, PickupInstance } from "../../interfaces/models/pickup.interface.ts";
+import type { StudentInstance } from "../../interfaces/models/student.interface.ts";
+import type { GuardianInstance } from "../../interfaces/models/guardian.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
-import { limaDayStart, limaInstant, limaIsoDate, limaTime } from "../../utils/date.util.ts";
+import { LIMA_TIME_ZONE, limaDayStart, limaInstant, limaIsoDate, limaTime } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { parsePagination, toPaginated, type Paginated, type PaginationQuery } from "../../utils/pagination.util.ts";
 import { parseBoolean } from "../../utils/parse.util.ts";
 import { isUuid } from "../../utils/text.util.ts";
 import { photoUrls } from "../pickup/pickup.service.ts";
-import { DEFAULT_SETTINGS as REMINDER_DEFAULTS, totalReminders } from "../pickup-reminder/pickup-reminder.service.ts";
+import { DEFAULT_SETTINGS as REMINDER_DEFAULTS, ON_MY_WAY, totalReminders } from "../pickup-reminder/pickup-reminder.service.ts";
 import { findLink, findOwnGuardian, scheduleToday, studentData, validationOf } from "./guardian-portal-student.service.ts";
 
 // What the parents' app shows besides today's status:
 //   - messages: the notices the guardian received (exit, unauthorized attempt, reminders), read / unread;
-//   - reminders of a day for a student, and how the school sends them;
-//   - pickup history and the unauthorized pickup attempts (DENIED pickups) of a student.
+//   - reminders of a day for a student, how the school sends them, and the answer "Ya voy en camino";
+//   - history by day (arrival and pickups), pickup history and the unauthorized pickup attempts (DENIED pickups) of a student.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -150,6 +155,66 @@ export async function markAllMessagesRead(input: { studentId?: unknown }, user?:
 
 // ---- Reminders
 
+// Latest relationship of each guardian with the student (from its authorizations, even if revoked since).
+async function relationshipsOf(studentId: string, guardianIds: string[]): Promise<Map<string, string>> {
+    if (!guardianIds.length) return new Map();
+    const authorizations = await Authorization.findAll({
+        where: { studentId, guardianId: [...new Set(guardianIds)] },
+        attributes: ['guardianId', 'relationship', 'createdAt'],
+        order: [['createdAt', 'ASC']],
+    });
+    return new Map(authorizations.map((a) => [a.guardianId, a.relationship]));
+}
+
+// Reminders with their guardian -> who answered "Ya voy en camino", first answer first.
+async function onMyWayAnswers(reminders: NotificationInstance[], studentId: string, viewerId: string): Promise<OnMyWayAnswer[]> {
+    const answers = reminders
+        .filter((n) => n.response === ON_MY_WAY && n.respondedAt)
+        .sort((a, b) => a.respondedAt!.getTime() - b.respondedAt!.getTime());
+    const relationships = await relationshipsOf(studentId, answers.map((n) => n.guardianId));
+    return answers.map((n) => ({
+        guardianId: n.guardianId,
+        name: n.guardian?.name ?? '',
+        relationship: relationships.get(n.guardianId) ?? null,
+        byMe: n.guardianId === viewerId,
+        respondedAt: n.respondedAt!.toISOString(),
+        time: limaTime(n.respondedAt!),
+    }));
+}
+
+// POST /api/guardian-portal/students/:studentId/reminders/on-my-way. The guardian answers today's reminder: it is
+// saved in the latest one it received, no more reminders are sent today for the student, and the other guardians
+// (GET /reminders) and the school (GET /api/pickups/uncollected) see it. Idempotent: keeps the first answer.
+export async function answerOnMyWay(studentId: string, user?: UserInstance): Promise<OnMyWayAnswer> {
+    const { guardian, student } = await findLink(studentId, user, { tutorOnly: false });
+    const dayStart = limaDayStart(limaIsoDate(new Date()))!;
+
+    const answer = await sequelize.transaction(async (transaction) => {
+        // Locked so two concurrent answers (double tap) keep only the first one.
+        const reminders = await Notification.findAll({
+            where: { studentId: student.id, guardianId: guardian.id, type: 'REMINDER', sentAt: { [Op.gte]: dayStart } },
+            order: [['sentAt', 'DESC'], ['id', 'ASC']],
+            transaction,
+            lock: transaction.LOCK.UPDATE,
+        });
+        const answered = reminders.find((n) => n.response === ON_MY_WAY);
+        if (answered) return answered;
+
+        const latest = reminders[0];
+        if (!latest) throw new HttpError(409, 'Hoy no has recibido recordatorios de recojo de este alumno');
+        const pickedUp = await Pickup.count({
+            where: { studentId: student.id, occurredAt: { [Op.gte]: dayStart }, status: { [Op.ne]: 'DENIED' } },
+            transaction,
+        });
+        if (pickedUp) throw new HttpError(409, 'El alumno ya fue recogido');
+
+        const now = new Date();
+        return latest.update({ response: ON_MY_WAY, respondedAt: now, openedAt: latest.openedAt ?? now }, { transaction });
+    });
+    answer.guardian = guardian;
+    return (await onMyWayAnswers([answer], student.id, guardian.id))[0]!;
+}
+
 // GET /api/guardian-portal/students/:studentId/reminders?date=yyyy-mm-dd (default today). The pickup reminders of the
 // student that day (one per reminder number, whoever received it) and the school's reminder settings; for today, also
 // when the first one is due given today's exit time.
@@ -165,6 +230,7 @@ export async function listReminders(studentId: string, filters: { date?: unknown
         }),
         Notification.findAll({
             where: { studentId: student.id, type: 'REMINDER', sentAt: { [Op.gte]: dayStart, [Op.lt]: new Date(dayStart.getTime() + DAY_MS) } },
+            include: [{ model: Guardian, as: 'guardian', attributes: ['name'] }],
             order: [['attemptNumber', 'ASC'], ['sentAt', 'ASC']],
         }),
         date === today ? scheduleToday(student, today) : null,
@@ -207,6 +273,7 @@ export async function listReminders(studentId: string, filters: { date?: unknown
         },
         exitTime: schedule?.exitTime ?? null,
         firstReminderTime,
+        onMyWay: await onMyWayAnswers(rows, student.id, guardian.id),
         items,
     };
 }
@@ -219,8 +286,12 @@ interface PickupListFilters extends PaginationQuery {
 }
 
 const STATION_ATTRIBUTES = ['id', 'name', 'code'];
-const stationOf = (pickup: PickupInstance) =>
-    pickup.station ? { id: pickup.station.id, name: pickup.station.name, code: pickup.station.code } : null;
+const stationOf = ({ station }: PickupInstance | ArrivalInstance) =>
+    station ? { id: station.id, name: station.name, code: station.code } : null;
+const PICKUP_INCLUDE = [
+    { model: Guardian, as: 'guardian', attributes: ['id', 'name', 'imageUseAuthorized'] },
+    { model: Station, as: 'station', attributes: STATION_ATTRIBUTES },
+];
 
 // Photo URLs following the rules of the EXIT notices (see visiblePhotoUrl): the school shows photos and the guardian
 // who picked up (other than the viewer) authorized its image.
@@ -235,10 +306,7 @@ async function findPickups(studentId: string, status: WhereOptions<PickupAttribu
     const range = dateRange(filters);
     const { rows, count } = await Pickup.findAndCountAll({
         where: { studentId, ...status, ...(range && { occurredAt: range }) },
-        include: [
-            { model: Guardian, as: 'guardian', attributes: ['id', 'name', 'imageUseAuthorized'] },
-            { model: Station, as: 'station', attributes: STATION_ATTRIBUTES },
-        ],
+        include: PICKUP_INCLUDE,
         order: [['occurredAt', 'DESC'], ['id', 'ASC']],
         limit,
         offset,
@@ -246,26 +314,17 @@ async function findPickups(studentId: string, status: WhereOptions<PickupAttribu
     return { rows, count, page, pageSize };
 }
 
-// GET /api/guardian-portal/students/:studentId/history?dateFrom&dateTo&page&pageSize. Pickups of the student (not the
-// DENIED ones: see unauthorized-attempts), newest first, with the guardian's answer to "¿lo reconoces?".
-export async function listHistory(studentId: string, filters: PickupListFilters, user?: UserInstance): Promise<Paginated<PickupHistoryItem>> {
-    const { guardian, student } = await findLink(studentId, user, { tutorOnly: false });
-    const { rows, count, page, pageSize } = await findPickups(student.id, { status: { [Op.ne]: 'DENIED' } }, filters);
+// Pickups (loaded with PICKUP_INCLUDE) as history items, with the guardian's answer to "¿lo reconoces?".
+async function toHistoryItems(rows: PickupInstance[], student: StudentInstance, guardian: GuardianInstance): Promise<PickupHistoryItem[]> {
     const ids = rows.map((p) => p.id);
-    const guardianIds = [...new Set(rows.flatMap((p) => (p.guardianId ? [p.guardianId] : [])))];
-
-    const [urls, reviews, relationships] = await Promise.all([
+    const [urls, reviews, relationshipOf] = await Promise.all([
         visiblePhotoUrls(rows, student.schoolId, guardian.id),
         ids.length ? PickupReview.findAll({ where: { pickupId: ids, guardianId: guardian.id } }) : [],
-        guardianIds.length
-            ? Authorization.findAll({ where: { studentId: student.id, guardianId: guardianIds }, attributes: ['guardianId', 'relationship', 'createdAt'], order: [['createdAt', 'ASC']] })
-            : [],
+        relationshipsOf(student.id, rows.flatMap((p) => (p.guardianId ? [p.guardianId] : []))),
     ]);
     const reviewOf = new Map(reviews.map((r) => [r.pickupId, r]));
-    // Latest authorization wins (same rule as relationshipOf).
-    const relationshipOf = new Map(relationships.map((a) => [a.guardianId, a.relationship]));
 
-    const items = rows.map((pickup): PickupHistoryItem => {
+    return rows.map((pickup): PickupHistoryItem => {
         const review = reviewOf.get(pickup.id);
         return {
             pickupId: pickup.id,
@@ -287,7 +346,77 @@ export async function listHistory(studentId: string, filters: PickupListFilters,
             },
         };
     });
-    return toPaginated(items, count, page, pageSize);
+}
+
+// GET /api/guardian-portal/students/:studentId/history?dateFrom&dateTo&page&pageSize. Pickups of the student (not the
+// DENIED ones: see unauthorized-attempts), newest first.
+export async function listHistory(studentId: string, filters: PickupListFilters, user?: UserInstance): Promise<Paginated<PickupHistoryItem>> {
+    const { guardian, student } = await findLink(studentId, user, { tutorOnly: false });
+    const { rows, count, page, pageSize } = await findPickups(student.id, { status: { [Op.ne]: 'DENIED' } }, filters);
+    return toPaginated(await toHistoryItems(rows, student, guardian), count, page, pageSize);
+}
+
+const HISTORY_DAYS = 30;
+
+// GET /api/guardian-portal/students/:studentId/history/days?dateFrom&dateTo&page&pageSize. One item per Lima day with
+// an arrival or a pickup (not DENIED), newest first and paginated by days: the first arrival of the day (null when it
+// wasn't registered) and its pickups, newest first (empty when none was registered). Without dates, the last 30 days.
+export async function listHistoryDays(studentId: string, filters: PickupListFilters, user?: UserInstance): Promise<Paginated<HistoryDay>> {
+    const { guardian, student } = await findLink(studentId, user, { tutorOnly: false });
+    const { page, pageSize, limit, offset } = parsePagination(filters);
+    const today = limaDayStart(limaIsoDate(new Date()))!;
+    const range = dateRange(filters) ?? { [Op.gte]: new Date(today.getTime() - (HISTORY_DAYS - 1) * DAY_MS) };
+    const from = range[Op.gte] ?? null;
+    const to = range[Op.lt] ?? null;
+
+    const inRange = `"studentId" = :studentId ${from ? 'AND "occurredAt" >= :from' : ''} ${to ? 'AND "occurredAt" < :to' : ''}`;
+    const daysSql = `SELECT ("occurredAt" AT TIME ZONE :timeZone)::date AS "day" FROM "Arrival" WHERE ${inRange}
+                      UNION
+                     SELECT ("occurredAt" AT TIME ZONE :timeZone)::date FROM "Pickup" WHERE ${inRange} AND "status" <> 'DENIED'`;
+    const replacements = { studentId: student.id, from, to, timeZone: LIMA_TIME_ZONE, limit, offset };
+    const [days, [counted]] = await Promise.all([
+        sequelize.query<{ day: string }>(
+            `SELECT to_char(d."day", 'YYYY-MM-DD') AS "day" FROM (${daysSql}) d ORDER BY d."day" DESC LIMIT :limit OFFSET :offset`,
+            { replacements, type: QueryTypes.SELECT },
+        ),
+        sequelize.query<{ total: number }>(`SELECT COUNT(*)::int AS "total" FROM (${daysSql}) d`, { replacements, type: QueryTypes.SELECT }),
+    ]);
+    const total = counted!.total;
+    if (!days.length) return toPaginated<HistoryDay>([], total, page, pageSize);
+
+    // The days of the page are consecutive in the list, so everything between the oldest and the newest belongs to it.
+    const occurredAt = {
+        [Op.gte]: limaDayStart(days.at(-1)!.day)!,
+        [Op.lt]: new Date(limaDayStart(days[0]!.day)!.getTime() + DAY_MS),
+    };
+    const [arrivals, pickups] = await Promise.all([
+        Arrival.findAll({
+            where: { studentId: student.id, occurredAt },
+            include: [{ model: Station, as: 'station', attributes: STATION_ATTRIBUTES }],
+            order: [['occurredAt', 'ASC'], ['id', 'ASC']],
+        }),
+        Pickup.findAll({
+            where: { studentId: student.id, occurredAt, status: { [Op.ne]: 'DENIED' } },
+            include: PICKUP_INCLUDE,
+            order: [['occurredAt', 'DESC'], ['id', 'ASC']],
+        }),
+    ]);
+    const items = await toHistoryItems(pickups, student, guardian);
+
+    return toPaginated(days.map(({ day }): HistoryDay => {
+        const arrival = arrivals.find((a) => limaIsoDate(a.occurredAt) === day);
+        return {
+            date: day,
+            arrival: arrival ? {
+                time: limaTime(arrival.occurredAt),
+                occurredAt: arrival.occurredAt.toISOString(),
+                droppedOffBy: arrival.droppedOffBy,
+                method: arrival.method,
+                station: stationOf(arrival),
+            } : null,
+            pickups: items.filter((item) => item.date === day),
+        };
+    }), total, page, pageSize);
 }
 
 // GET /api/guardian-portal/students/:studentId/unauthorized-attempts?dateFrom&dateTo&page&pageSize (tutors only).

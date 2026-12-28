@@ -6,7 +6,7 @@ export interface SchoolSummary {
     stationsNeedingAttention: number;
 }
 
-// Response of GET /api/dashboard/user-summary (SUPERADMIN accounts excluded).
+// Response of GET /api/dashboard/user-summary (same accounts as GET /api/user).
 export interface UserSummary {
     total: number;
     active: number;

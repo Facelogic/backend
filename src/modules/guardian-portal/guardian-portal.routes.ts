@@ -52,10 +52,13 @@ router.get('/students/:studentId/status', authenticateGuardian, studentControlle
 router.get('/students/:studentId/status/detail', authenticateGuardian, studentController.getStatusDetail);
 router.post('/students/:studentId/pickups/:pickupId/rectify', authenticateGuardian, studentController.rectifyPickup);
 
-// Pickup history, unauthorized attempts (DENIED pickups, tutors only) and the reminders of a day.
+// Pickup history (by pickup, or by day with the arrivals), unauthorized attempts (DENIED pickups, tutors only), the
+// reminders of a day and the answer "Ya voy en camino" to today's.
 router.get('/students/:studentId/history', authenticateGuardian, appController.listHistory);
+router.get('/students/:studentId/history/days', authenticateGuardian, appController.listHistoryDays);
 router.get('/students/:studentId/unauthorized-attempts', authenticateGuardian, appController.listUnauthorizedAttempts);
 router.get('/students/:studentId/reminders', authenticateGuardian, appController.listReminders);
+router.post('/students/:studentId/reminders/on-my-way', authenticateGuardian, appController.answerOnMyWay);
 
 // Temporary pickup code (12 h) for someone else when none of the authorized adults can go; list and revoke them.
 router.get('/students/:studentId/pickup-codes', authenticateGuardian, studentController.listPickupCodes);

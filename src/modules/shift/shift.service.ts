@@ -1,6 +1,6 @@
 import { ForeignKeyConstraintError, Op, UniqueConstraintError, type WhereOptions } from "sequelize";
 import { ShiftType } from "../../db/models/enums.ts";
-import { Shift, Staff, TimeEntry } from "../../db/models/index.ts";
+import { sequelize, Shift, Staff, TimeEntry } from "../../db/models/index.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import type { ShiftAttributes, ShiftCreationAttributes, ShiftInstance } from "../../interfaces/models/shift.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
@@ -179,17 +179,20 @@ export async function update(id: string, input: ShiftInput, currentUser?: UserIn
     }
 }
 
-// Hard delete (Shift has no status column). Refused while staff members are assigned to the shift or it has
-// attendance records ("TimeEntry"."shiftId").
+// Hard delete (Shift has no status column). Refused while active staff members are assigned to the shift or it has
+// attendance records ("TimeEntry"."shiftId"). Deleted (inactive) staff that still had it are left without shift.
 export async function remove(id: string, currentUser?: UserInstance): Promise<void> {
     const shift = await findManageable(id, currentUser);
-    const assigned = await Staff.count({ where: { shiftId: shift.id } });
-    if (assigned) throw new HttpError(409, `No se puede eliminar: el turno tiene ${assigned} miembro(s) del personal asignado(s)`);
+    const assigned = await Staff.count({ where: { shiftId: shift.id, active: true } });
+    if (assigned) throw new HttpError(409, `No se puede eliminar: el turno tiene ${assigned} miembro(s) activo(s) del personal asignado(s)`);
     const entries = await TimeEntry.count({ where: { shiftId: shift.id } });
     if (entries) throw new HttpError(409, `No se puede eliminar: el turno tiene ${entries} asistencia(s) registrada(s)`);
 
     try {
-        await shift.destroy();
+        await sequelize.transaction(async (transaction) => {
+            await Staff.update({ shiftId: null }, { where: { shiftId: shift.id, active: false }, transaction });
+            await shift.destroy({ transaction });
+        });
     } catch (err) {
         if (err instanceof ForeignKeyConstraintError) throw new HttpError(409, 'No se puede eliminar: el turno tiene personal o asistencias asociadas');
         throw new HttpError(500, (err as Error).message);

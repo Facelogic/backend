@@ -1,4 +1,4 @@
-import type { CodeStatus, NotificationType, PickupStatus, ValidationMethod } from "../db/models/enums.ts";
+import type { ArrivalMethod, CodeStatus, NotificationType, PickupStatus, ValidationMethod } from "../db/models/enums.ts";
 import type { GuardianKind } from "./student-guardian.interface.ts";
 
 // Student data shown in the parents' web.
@@ -154,6 +154,29 @@ export interface PickupHistoryItem {
     station: { id: string; name: string; code: string } | null;
     photoUrl: string | null;
     recognition: { answer: 'CONFIRMED' | 'DISPUTED' | null; answeredAt: string | null };
+}
+
+// Item of GET /api/guardian-portal/students/:studentId/history/days: a day with an arrival or a pickup.
+export interface HistoryDay {
+    date: string; // yyyy-mm-dd (Lima)
+    arrival: {
+        time: string; // HH:mm (Lima)
+        occurredAt: string;
+        droppedOffBy: string | null;
+        method: ArrivalMethod;
+        station: { id: string; name: string; code: string } | null;
+    } | null;
+    pickups: PickupHistoryItem[]; // newest first
+}
+
+// A guardian that answered "Ya voy en camino" to a reminder (POST and GET .../reminders).
+export interface OnMyWayAnswer {
+    guardianId: string;
+    name: string;
+    relationship: string | null;
+    byMe: boolean;
+    respondedAt: string;
+    time: string; // HH:mm (Lima)
 }
 
 // Item of GET /api/guardian-portal/students/:studentId/unauthorized-attempts: a pickup the school DENIED.

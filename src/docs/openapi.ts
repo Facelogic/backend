@@ -325,6 +325,8 @@ const openapi = {
   tags: [
     { name: 'Health' },
     { name: 'Auth', description: 'Sesiones y cuentas' },
+    { name: 'Arrivals', description: 'Entrada de los alumnos, registrada por la estación' },
+    { name: 'Reports', description: 'Vista previa de los reportes de asistencia y recojos de un colegio' },
     { name: 'Users', description: 'Gestión y exportación a Excel de usuarios (SUPERADMIN / APP_ADMIN)' },
     { name: 'Schools', description: 'Gestión, cambio de estado y exportación a Excel de colegios (solo SUPERADMIN)' },
     { name: 'Stations', description: 'Gestión, cambio de estado, cambio de PIN y exportación a Excel de estaciones (SUPERADMIN; el PIN también lo cambia el APP_ADMIN de su colegio)' },
@@ -1131,6 +1133,35 @@ const openapi = {
           },
         },
       },
+      HistoryDay: {
+        type: 'object',
+        properties: {
+          date: { type: 'string', format: 'date' },
+          arrival: {
+            type: 'object',
+            nullable: true,
+            properties: {
+              time: { type: 'string', example: '07:45' },
+              occurredAt: { type: 'string', format: 'date-time' },
+              droppedOffBy: nullableString({ description: 'Quién lo dejó, si se registró' }),
+              method: { type: 'string', enum: ['QR', 'NATIONAL_ID', 'MANUAL'] },
+              station: { type: 'object', nullable: true, properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string' }, code: { type: 'string' } } },
+            },
+          },
+          pickups: { type: 'array', items: ref('PickupHistoryItem') },
+        },
+      },
+      OnMyWayAnswer: {
+        type: 'object',
+        properties: {
+          guardianId: { type: 'string', format: 'uuid' },
+          name: { type: 'string', example: 'Lucía Rojas' },
+          relationship: nullableString({ example: 'Madre' }),
+          byMe: { type: 'boolean' },
+          respondedAt: { type: 'string', format: 'date-time' },
+          time: { type: 'string', example: '14:05' },
+        },
+      },
       UnauthorizedAttemptItem: {
         type: 'object',
         properties: {
@@ -1165,6 +1196,7 @@ const openapi = {
           },
           exitTime: nullableString({ example: '13:00', description: 'Solo para hoy' }),
           firstReminderTime: nullableString({ example: '14:00', description: 'Hora del primer recordatorio de hoy, si aplica' }),
+          onMyWay: { type: 'array', items: ref('OnMyWayAnswer'), description: 'Quiénes respondieron "Ya voy en camino" ese día' },
           items: {
             type: 'array',
             items: {
@@ -1537,7 +1569,7 @@ const openapi = {
           grade: { type: 'string', example: '5.° B Primaria', description: 'Grado, sección y nivel de su aula' },
           exit: { type: 'string', example: '13:00', description: 'Hora de salida (endTime de su horario)' },
           waiting: { type: 'string', example: '40 min', description: 'Tiempo desde la hora de salida' },
-          notes: { type: 'array', items: { type: 'string' }, example: ['Se envió el recordatorio a las 13:30'], description: 'Recordatorios enviados hoy' },
+          notes: { type: 'array', items: { type: 'string' }, example: ['Se envió el recordatorio a las 13:30'], description: 'Recordatorios enviados hoy y quién respondió que va en camino' },
           call: {
             type: 'object',
             nullable: true,
@@ -2099,9 +2131,62 @@ const openapi = {
         },
       },
 
+      StationArrivalRequest: {
+        type: 'object',
+        required: ['stationId'],
+        properties: {
+          stationId: { type: 'string', format: 'uuid' },
+          method: { type: 'string', enum: ['QR', 'NATIONAL_ID'], default: 'QR' },
+          badgeCode: { type: 'string', example: 'EST-K7M2Q9XA', description: 'Código del carné; obligatorio con QR' },
+          document: { type: 'string', example: '78451236', description: 'Documento del alumno; obligatorio con NATIONAL_ID' },
+          guardianId: { type: 'string', format: 'uuid', description: 'Quién lo dejó, si la estación reconoció a un adulto vinculado' },
+          droppedOffBy: { type: 'string', maxLength: 120, description: 'Nombre de quien lo dejó; por defecto, el de guardianId' },
+          occurredAt: { type: 'string', format: 'date-time', description: 'Por defecto, ahora' },
+        },
+      },
+      StationArrival: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          alreadyRegistered: { type: 'boolean', description: 'true si ya estaba en el colegio: se devuelve la entrada existente' },
+          occurredAt: { type: 'string', format: 'date-time' },
+          time: { type: 'string', example: '07:45' },
+          method: { type: 'string', enum: ['QR', 'NATIONAL_ID', 'MANUAL'] },
+          droppedOffBy: nullableString(),
+          student: ref('PortalStudent'),
+          notifiedGuardians: { type: 'integer', example: 2 },
+        },
+      },
+      ReportOption: {
+        type: 'object',
+        properties: { value: { type: 'string' }, text: { type: 'string' } },
+      },
+      ReportPreview: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string', example: 'Diciembre 2026 hasta hoy: 12 personas, 180 registros, 17 días hábiles.' },
+          columns: { type: 'array', items: { type: 'string' }, example: ['Fecha', 'Documento', 'Nombres'] },
+          rows: {
+            type: 'array',
+            description: 'Primeras 5 filas; cada celda es un texto, en el orden de `columns`',
+            items: { type: 'array', items: { type: 'string' } },
+          },
+          sheets: { type: 'string', example: 'Detalle, Resumen por persona e Indicadores', description: 'Hojas previstas del Excel' },
+          shifts: { type: 'array', items: ref('ReportOption'), description: 'Turnos del colegio (value = id)' },
+          areas: { type: 'array', items: ref('ReportOption'), description: 'Áreas del personal del colegio' },
+          downloads: {
+            type: 'array',
+            description: 'Últimas 5 descargas (vacío mientras no exista la descarga en Excel)',
+            items: {
+              type: 'object',
+              properties: { id: { type: 'string', format: 'uuid' }, description: { type: 'string' }, when: { type: 'string' } },
+            },
+          },
+        },
+      },
       UserSummary: {
         type: 'object',
-        description: 'Cuentas de usuario sin contar las SUPERADMIN',
+        description: 'Mismas cuentas que GET /api/user: sin SUPERADMIN, GUARDIAN ni STAFF, y solo de colegios activos',
         properties: {
           total: { type: 'integer', example: 40 },
           active: { type: 'integer', example: 30, description: 'Estado ACTIVE' },
@@ -2958,7 +3043,7 @@ const openapi = {
       delete: {
         tags: ['Shifts'],
         summary: 'Eliminar turno',
-        description: 'Eliminación definitiva. No se permite si hay personal asignado al turno o asistencias registradas con él.',
+        description: 'Eliminación definitiva. No se permite si hay personal activo asignado al turno o asistencias registradas con él. El personal eliminado que lo tenía queda sin turno.',
         security: bearer,
         parameters: [idParam],
         responses: {
@@ -2966,7 +3051,7 @@ const openapi = {
           401: unauthorized,
           403: forbidden,
           404: errorResponse('Turno no encontrado (o de otro colegio)'),
-          409: errorResponse('El turno tiene personal asignado o asistencias registradas'),
+          409: errorResponse('El turno tiene personal activo asignado o asistencias registradas'),
         },
       },
     },
@@ -4079,6 +4164,45 @@ const openapi = {
         },
       },
     },
+    '/api/guardian-portal/students/{studentId}/history/days': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Historial del alumno por día: entrada y recojos',
+        description:
+          'Un elemento por día (Lima) con entrada o recojo registrado, del más reciente al más antiguo y paginado por días. Sin fechas, los últimos 30 días. ' +
+          '`arrival` es la primera entrada del día (null si no se registró) y `pickups` los recojos (sin DENIED; vacío si no hubo).',
+        security: guardianBearer,
+        parameters: [
+          { name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } },
+          query('dateFrom', { type: 'string', format: 'date' }, 'Desde (yyyy-mm-dd, Lima, incluido)'),
+          query('dateTo', { type: 'string', format: 'date' }, 'Hasta (yyyy-mm-dd, Lima, incluido)'),
+          ...paginationParams,
+        ],
+        responses: {
+          200: okItems('Página de días', ref('HistoryDay')),
+          400: errorResponse('Filtros inválidos'),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
+        },
+      },
+    },
+    '/api/guardian-portal/students/{studentId}/reminders/on-my-way': {
+      post: {
+        tags: ['Guardian Portal'],
+        summary: 'Responder "Ya voy en camino" al recordatorio de hoy',
+        description:
+          'Sin cuerpo. Guarda quién respondió y a qué hora, y detiene los recordatorios de hoy de ese alumno para todos sus tutores. ' +
+          'Repetirlo devuelve la primera respuesta.',
+        security: guardianBearer,
+        parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
+        responses: {
+          200: ok('Respuesta guardada', ref('OnMyWayAnswer')),
+          401: unauthorized,
+          404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
+          409: errorResponse('El usuario no recibió recordatorios hoy, o el alumno ya fue recogido'),
+        },
+      },
+    },
     '/api/guardian-portal/students/{studentId}/unauthorized-attempts': {
       get: {
         tags: ['Guardian Portal'],
@@ -4216,6 +4340,7 @@ const openapi = {
           200: ok('Solicitud recibida', { type: 'object', properties: { message: { type: 'string' } } }),
           400: errorResponse('Falta email'),
           502: errorResponse('No se pudo enviar el correo'),
+          503: errorResponse('Recuperación no disponible: falta configurar GUARDIAN_PORTAL_URL en el servidor'),
         },
       },
     },
@@ -4743,6 +4868,52 @@ const openapi = {
       },
     },
 
+    '/api/arrivals/station': {
+      post: {
+        tags: ['Arrivals'],
+        summary: 'Registrar la entrada de un alumno desde una estación',
+        description:
+          'Identifica al alumno por su carné (QR) o su documento (si el colegio tiene `allowNationalId`). Con `notifyArrival` avisa a los tutores ' +
+          '(ARRIVAL), salvo que el evento sea de un día anterior. Se puede reenviar: si el alumno ya entró y no ha salido, devuelve la entrada existente (200).',
+        security: bearer,
+        requestBody: { required: true, content: { 'application/json': { schema: ref('StationArrivalRequest') } } },
+        responses: {
+          200: ok('La entrada ya estaba registrada', ref('StationArrival')),
+          201: ok('Entrada registrada', ref('StationArrival')),
+          400: errorResponse('Datos inválidos, estación de otro colegio o apoderado no vinculado'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso, o el colegio no permite el documento'),
+          404: errorResponse('Estudiante no encontrado (o de otro colegio)'),
+        },
+      },
+    },
+    '/api/reports/preview': {
+      get: {
+        tags: ['Reports'],
+        summary: 'Vista previa de un reporte (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
+        description:
+          'Resumen y primeras 5 filas del reporte de asistencia o de recojos en un periodo (días de Lima). `mes` termina hoy si es el mes actual; ' +
+          'en `rango` las fechas invertidas se ordenan. Los parámetros que no usa el periodo o el tipo de datos se ignoran.',
+        security: bearer,
+        parameters: [
+          query('data', { type: 'string', enum: ['asistencia', 'recojos'], default: 'asistencia' }, 'Datos del reporte'),
+          query('period', { type: 'string', enum: ['hoy', 'semana', 'mes-actual', 'mes', 'rango'], default: 'mes-actual' }, 'Periodo'),
+          query('month', { type: 'integer', minimum: 1, maximum: 12 }, 'Obligatorio con period = mes'),
+          query('year', { type: 'integer', minimum: 2000, maximum: 2100 }, 'Obligatorio con period = mes'),
+          query('from', { type: 'string', format: 'date' }, 'Obligatorio con period = rango (inclusive)'),
+          query('to', { type: 'string', format: 'date' }, 'Obligatorio con period = rango (inclusive)'),
+          query('area', { type: 'string' }, 'Área exacta del personal (solo asistencia)'),
+          query('shiftId', { type: 'string', format: 'uuid' }, 'Turno con el que se registró la asistencia (solo asistencia)'),
+          query('schoolId', { type: 'string', format: 'uuid' }, 'Obligatorio solo para SUPERADMIN'),
+        ],
+        responses: {
+          200: ok('Vista previa', ref('ReportPreview')),
+          400: errorResponse('Parámetro inválido o faltante'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+        },
+      },
+    },
     '/api/dashboard/user-summary': {
       get: {
         tags: ['Dashboard'],

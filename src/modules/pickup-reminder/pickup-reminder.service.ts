@@ -13,7 +13,8 @@ import { appliesOn, DEFAULT_PICKUP_TIME, toMinutes } from "../schedule/schedule.
 // of each student of its classrooms not picked up yet that day are reminded:
 //   - the first reminder reminderMinutes after the window closes;
 //   - then one every reminderIntervalMin, up to reminderRepeats more (1 + reminderRepeats reminders in all);
-//   - only while the school has reminderEnabled, and they stop as soon as the student is picked up.
+//   - only while the school has reminderEnabled, and they stop as soon as the student is picked up
+//     or a guardian answers "Ya voy en camino" that day (ON_MY_WAY).
 // Each reminder sent is stored as a "Notification" (type REMINDER, attemptNumber 1, 2, ...), which is what the next
 // runs count, so a restart doesn't send them again. They are sent by Web Push once the transaction commits; the
 // result is saved in the same row (delivered / channel / undeliveredReason).
@@ -27,6 +28,9 @@ export const DEFAULT_SETTINGS = {
     pickupTime: DEFAULT_PICKUP_TIME,
 };
 export type ReminderSettings = typeof DEFAULT_SETTINGS;
+
+// "Notification"."response" of a REMINDER whose guardian answered "Ya voy en camino".
+export const ON_MY_WAY = 'ON_MY_WAY';
 
 // Key of the transaction-level advisory lock that keeps two instances from sending the same reminder.
 const LOCK_KEY = 726_310_001;
@@ -125,7 +129,7 @@ export async function sendDueReminders(now = new Date()): Promise<number> {
 }
 
 // The students that are owed a reminder now: in an enabled classroom linked to an active schedule that applies
-// today, not picked up today (a DENIED pickup doesn't count) and due a reminder by now (see isDue).
+// today, not picked up today (a DENIED pickup doesn't count), with no guardian on the way and due a reminder by now (see isDue).
 // A student with several schedules today follows the one that ends last.
 export async function findDueReminders(now: Date, transaction: Transaction): Promise<Reminder[]> {
     const today = limaIsoDate(now);
@@ -153,8 +157,11 @@ export async function findDueReminders(now: Date, transaction: Transaction): Pro
                               WHERE n."studentId" = st."id" AND n."type" = 'REMINDER' AND n."sentAt" >= :dayStart) r ON true
           WHERE cs."scheduleId" IN (:scheduleIds)
             AND NOT EXISTS (SELECT 1 FROM "Pickup" p
-                             WHERE p."studentId" = st."id" AND p."occurredAt" >= :dayStart AND p."status" <> 'DENIED')`,
-        { replacements: { scheduleIds: [...scheduleById.keys()], dayStart }, type: QueryTypes.SELECT, transaction },
+                             WHERE p."studentId" = st."id" AND p."occurredAt" >= :dayStart AND p."status" <> 'DENIED')
+            AND NOT EXISTS (SELECT 1 FROM "Notification" n
+                             WHERE n."studentId" = st."id" AND n."type" = 'REMINDER' AND n."sentAt" >= :dayStart
+                               AND n."response" = :onMyWay)`,
+        { replacements: { scheduleIds: [...scheduleById.keys()], dayStart, onMyWay: ON_MY_WAY }, type: QueryTypes.SELECT, transaction },
     );
 
     // One row per student: the schedule that ends last.
@@ -242,7 +249,7 @@ function formatWaiting(minutes: number): string {
 // Students of one school that arrived today ("Arrival"), whose exit time already passed and that have no pickup yet
 // today (a DENIED one doesn't count). The exit time is the endTime of the schedule (active, applying today) linked to
 // their enabled classroom; with several, the one that ends last. Longest waiting first.
-// Each row has the reminders sent today (notes) and the primary guardian to call (call; null without one).
+// Each row has the reminders sent today and who answered to be on the way (notes), and the primary guardian to call (call; null without one).
 // reminder: minutes of the automatic reminder ("SchoolSettings"."reminderMinutes"), null when reminders are off.
 // A SUPERADMIN must send schoolId; any other role gets its own school.
 export async function listUncollected(schoolIdParam: unknown, currentUser?: UserInstance): Promise<UncollectedList> {
@@ -282,7 +289,7 @@ export async function listUncollected(schoolIdParam: unknown, currentUser?: User
     if (!pending.length) return result;
     const studentIds = pending.map(({ student }) => student.studentId);
 
-    const [reminders, primaries] = await Promise.all([
+    const [reminders, answers, primaries] = await Promise.all([
         sequelize.query<{ studentId: string; attemptNumber: number; sentAt: Date }>(
             `SELECT n."studentId", n."attemptNumber", MIN(n."sentAt") AS "sentAt"
                FROM "Notification" n
@@ -290,6 +297,14 @@ export async function listUncollected(schoolIdParam: unknown, currentUser?: User
               GROUP BY n."studentId", n."attemptNumber"
               ORDER BY "sentAt"`,
             { replacements: { studentIds, dayStart }, type: QueryTypes.SELECT },
+        ),
+        sequelize.query<{ studentId: string; name: string; respondedAt: Date }>(
+            `SELECT n."studentId", g."name", n."respondedAt"
+               FROM "Notification" n
+               JOIN "Guardian" g ON g."id" = n."guardianId"
+              WHERE n."studentId" IN (:studentIds) AND n."type" = 'REMINDER' AND n."sentAt" >= :dayStart AND n."response" = :onMyWay
+              ORDER BY n."respondedAt"`,
+            { replacements: { studentIds, dayStart, onMyWay: ON_MY_WAY }, type: QueryTypes.SELECT },
         ),
         sequelize.query<{ studentId: string; name: string; phone: string | null }>(
             `SELECT DISTINCT ON (a."studentId") a."studentId", g."name", g."phone"
@@ -302,8 +317,10 @@ export async function listUncollected(schoolIdParam: unknown, currentUser?: User
         ),
     ]);
     const notesByStudent = new Map<string, string[]>();
-    for (const { studentId, sentAt } of reminders) {
-        notesByStudent.set(studentId, [...(notesByStudent.get(studentId) ?? []), `Se envió el recordatorio a las ${limaTime(new Date(sentAt))}`]);
+    const addNote = (studentId: string, note: string) => notesByStudent.set(studentId, [...(notesByStudent.get(studentId) ?? []), note]);
+    for (const { studentId, sentAt } of reminders) addNote(studentId, `Se envió el recordatorio a las ${limaTime(new Date(sentAt))}`);
+    for (const { studentId, name, respondedAt } of answers) {
+        addNote(studentId, `${name} respondió a las ${limaTime(new Date(respondedAt))} que va en camino`);
     }
     const callByStudent = new Map(primaries.map(({ studentId, name, phone }) => [studentId, { name, mobile: phone }]));
 
