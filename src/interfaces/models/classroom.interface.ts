@@ -5,6 +5,7 @@ import type { Level } from '../../db/models/enums.ts';
 import type { ClassroomScheduleInstance } from './classroom-schedule.interface.ts';
 import type { ScheduleInstance } from './schedule.interface.ts';
 import type { SchoolInstance } from './school.interface.ts';
+import type { SchoolMessageInstance } from './school-message.interface.ts';
 import type { StaffInstance } from './staff.interface.ts';
 import type { StudentInstance } from './student.interface.ts';
 
@@ -29,5 +30,6 @@ export interface ClassroomInstance extends Model<ClassroomAttributes, ClassroomC
   staff?: NonAttribute<StaffInstance>;
   students?: NonAttribute<StudentInstance[]>;
   classroomSchedules?: NonAttribute<ClassroomScheduleInstance[]>;
+  schoolMessages?: NonAttribute<SchoolMessageInstance[]>;
   schedules?: NonAttribute<ScheduleInstance[]>;
 }

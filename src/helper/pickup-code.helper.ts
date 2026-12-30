@@ -1,20 +1,32 @@
 import { Op, UniqueConstraintError, type Transaction } from 'sequelize';
+import type { CodeValidity } from '../db/models/enums.ts';
 import { Classroom, DocumentType, Guardian, PickupCode, Student } from '../db/models/index.ts';
 import type { PickupCodeInstance } from '../interfaces/models/pickup-code.interface.ts';
 import { generateReadableCode, normalizeReadableCode } from '../utils/code.util.ts';
+import { limaInstant, limaIsoDate } from '../utils/date.util.ts';
 import HttpError from '../utils/http-error.ts';
 import { hashToken } from './auth.helper.ts';
 
 // Temporary pickup code: created by a guardian from the parents' web when none of the authorized adults can pick the
-// student up, for one specific person (name + document). It lasts 12 hours and works once: the pickup registered with
-// it (POST /api/pickups, method CODE) marks it USED. Only its SHA-256 ("fingerprint") is stored.
-export const PICKUP_CODE_TTL_HOURS = 12;
+// student up, for one specific person (name + document). It lasts what the school configures (see pickupCodeExpiry)
+// and works once: the pickup registered with it (POST /api/pickups, method CODE) marks it USED. Only its SHA-256 ("fingerprint") is stored.
+const FOUR_HOURS_MS = 4 * 3_600_000;
+
+// When a code created at `now` expires, by "SchoolSettings"."codeValidity":
+//   - FOUR_HOURS: 4 hours later;
+//   - UNTIL_18H: at 18:00 (Lima) of that day. From then on no code can be created until the next day (422).
+export function pickupCodeExpiry(validity: CodeValidity, now: Date): Date {
+    if (validity === 'FOUR_HOURS') return new Date(now.getTime() + FOUR_HOURS_MS);
+    const closing = limaInstant(limaIsoDate(now), '18:00');
+    if (now >= closing) throw new HttpError(422, 'Los códigos de hoy vencieron a las 18:00. Crea uno mañana.');
+    return closing;
+}
 
 export const pickupCodeFingerprint = (code: string) => hashToken(normalizeReadableCode(code));
 
 // Inserts the code with a fresh random value (retried on the unlikely clash with an existing fingerprint).
 export async function insertPickupCode(
-    data: { schoolId: string; studentId: string; requestedById: string; recipientName: string; recipientDocumentTypeId: string; recipientDocument: string },
+    data: { schoolId: string; studentId: string; requestedById: string; recipientName: string; recipientDocumentTypeId: string; recipientDocument: string; expiresAt: Date },
     transaction?: Transaction,
 ): Promise<{ code: string; pickupCode: PickupCodeInstance }> {
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -23,7 +35,6 @@ export async function insertPickupCode(
             const pickupCode = await PickupCode.create({
                 ...data,
                 fingerprint: pickupCodeFingerprint(code),
-                expiresAt: new Date(Date.now() + PICKUP_CODE_TTL_HOURS * 3_600_000),
             }, { transaction });
             return { code, pickupCode };
         } catch (err) {

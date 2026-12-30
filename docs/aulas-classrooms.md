@@ -327,7 +327,7 @@ Actualización **parcial**: solo cambian los campos enviados. El colegio no se p
 
 ### 3.6 `DELETE /api/classrooms/:id`: eliminar
 
-Eliminación **definitiva**. Solo se permite si el aula **no tiene alumnos activos**: primero hay que moverlos a otra aula. Los alumnos eliminados (inactivos) que aún la tenían quedan sin aula (`classroomId = null`, en la misma transacción); su historial de llegadas y recojos se conserva porque apunta al alumno. Sus relaciones con los horarios se borran junto con el aula; los horarios no cambian.
+Eliminación **definitiva**. Solo se permite si el aula **no tiene alumnos activos**: primero hay que moverlos a otra aula. Los alumnos eliminados (inactivos) que aún la tenían quedan sin aula (`classroomId = null`, en la misma transacción); su historial de llegadas y recojos se conserva porque apunta al alumno. Sus relaciones con los horarios se borran junto con el aula; los horarios no cambian. También se eliminan los mensajes del colegio enviados a esa aula.
 
 | Código | Cuándo |
 |---|---|

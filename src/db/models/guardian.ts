@@ -41,6 +41,7 @@ export default function defineGuardian(sequelize: Sequelize) {
       Guardian.hasMany(models.PickupCode, { foreignKey: 'requestedById', as: 'requestedPickupCodes' });
       Guardian.hasMany(models.PushSubscription, { foreignKey: 'guardianId', as: 'pushSubscriptions' });
       Guardian.hasMany(models.PickupReview, { foreignKey: 'guardianId', as: 'pickupReviews' });
+      Guardian.hasMany(models.SchoolMessageRecipient, { foreignKey: 'guardianId', as: 'schoolMessageRecipients' });
     },
   });
 }

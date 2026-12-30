@@ -5,7 +5,7 @@
 | 1 | Turno con personal eliminado no se puede borrar | Corregido | No |
 | 2 | El resumen de usuarios no coincide con la lista | Corregido | No (cambian las cifras) |
 | 3 | `GET /api/reports/preview` | Creado | Endpoint nuevo |
-| 3 | Descarga del Excel | **Pendiente** | Por definir |
+| 3 | Descarga del Excel | Creada después: ver [cambios-panel-colegio-diciembre.md](cambios-panel-colegio-diciembre.md) | Endpoint nuevo |
 
 No hay migraciones.
 
@@ -39,15 +39,9 @@ Un valor inválido responde 400.
 - `shiftId` filtra por el **turno con el que se registró la asistencia**, no por el que la persona tiene hoy.
 - La asistencia incluye al personal eliminado.
 - Los días hábiles son de lunes a viernes; no se descuentan feriados.
-- `downloads` queda vacío mientras no exista la descarga.
+- `downloads`: las últimas 5 descargas de `GET /api/reports/export`.
 
 Diferencias con el mock del panel: la columna "DNI" se llama **"Documento"** (puede ser un pasaporte), el alumno
 aparece como "Apellidos, Nombres" y el grado incluye el nivel ("5.° B Primaria"), igual que en "Sin recoger".
 
 **Panel:** la ruta es `/api/reports/preview`, no `/school/reports/preview`.
-
-### Descarga del Excel: por definir juntos
-
-- ¿El backend genera el `.xlsx`, o devuelve las filas y el panel arma el archivo, como en los `/export` actuales?
-- ¿Qué columnas llevan las hojas "Resumen por persona / alumno" e "Indicadores"?
-- ¿Hay un límite de periodo?

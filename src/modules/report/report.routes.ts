@@ -8,5 +8,6 @@ const router = Router();
 router.use(authenticate, authorize('SUPERADMIN', 'APP_ADMIN', 'DOOR_STAFF'));
 
 router.get('/preview', controller.preview);
+router.get('/export', controller.exportReport);
 
 export default router;

@@ -11,7 +11,7 @@ import { issueInvitation } from "../../helper/invitation.helper.ts";
 import { GUARDIAN_ROLE_CODE } from "../../helper/guardian.helper.ts";
 import type { UserAttributes, UserCreationAttributes, UserInstance } from "../../interfaces/models/user.interface.ts";
 import type { CreateUserInput, UpdateUserInput, UserItem, UserDetail, UserListFilters, UserStatusInput } from "../../interfaces/user.interface.ts";
-import { formattedDate } from "../../utils/date.util.ts";
+import { limaDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { containsPattern, isUuid, optionalText } from "../../utils/text.util.ts";
 
@@ -321,7 +321,7 @@ export async function get(id: string, currentUser?: UserInstance): Promise<UserD
         school: user.school?.name ?? null,
         status: toUserStatusKey(user.status),
         lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
-        createdDate: formattedDate(user.createdAt),
+        createdDate: limaDate(user.createdAt),
     };
 }
 

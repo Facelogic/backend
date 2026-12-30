@@ -71,6 +71,8 @@ export default {
     // mailto: or https: URL the push services can contact; defaults to the mail sender.
     subject: env.WEB_PUSH_SUBJECT?.trim() || (env.MAIL_SENDER_EMAIL ? `mailto:${env.MAIL_SENDER_EMAIL}` : ''),
   },
+  // Bearer token of the scheduled tasks (/api/internal/*); Vercel sends it on its own. Without it they are disabled.
+  cronSecret: env.CRON_SECRET?.trim() || '',
   redisUrl: env.REDIS_URL || undefined,
   // 'blob' = Vercel Blob; 's3' (default) = S3-compatible (MinIO / R2 / S3).
   storageDriver: env.STORAGE_DRIVER === 'blob' ? 'blob' : 's3',

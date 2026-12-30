@@ -2,6 +2,7 @@ import { Router } from 'express';
 import * as controller from './guardian-portal.controller.ts';
 import * as studentController from './guardian-portal-student.controller.ts';
 import * as appController from './guardian-portal-app.controller.ts';
+import * as schoolMessageController from '../school-message/school-message.controller.ts';
 import { authenticateGuardian } from '../../middlewares/auth.ts';
 import * as faceParametersController from '../face-parameters/face-parameters.controller.ts';
 
@@ -40,6 +41,10 @@ router.get('/notifications', authenticateGuardian, appController.listMessages);
 router.put('/notifications/read-all', authenticateGuardian, appController.markAllMessagesRead);
 router.put('/notifications/:id/read', authenticateGuardian, appController.markMessageRead);
 
+// Messages written by the school (POST /api/school-messages) that the guardian received as a tutor.
+router.get('/school-messages', authenticateGuardian, schoolMessageController.listReceived);
+router.put('/school-messages/:id/read', authenticateGuardian, schoolMessageController.markRead);
+
 // The guardian's children and, for those it is tutor of, the adults who can pick them up.
 router.get('/students', authenticateGuardian, controller.listStudents);
 router.get('/students/:studentId/guardians', authenticateGuardian, controller.listStudentGuardians);
@@ -60,7 +65,7 @@ router.get('/students/:studentId/unauthorized-attempts', authenticateGuardian, a
 router.get('/students/:studentId/reminders', authenticateGuardian, appController.listReminders);
 router.post('/students/:studentId/reminders/on-my-way', authenticateGuardian, appController.answerOnMyWay);
 
-// Temporary pickup code (12 h) for someone else when none of the authorized adults can go; list and revoke them.
+// Temporary pickup code for someone else when none of the authorized adults can go; list and revoke them.
 router.get('/students/:studentId/pickup-codes', authenticateGuardian, studentController.listPickupCodes);
 router.post('/students/:studentId/pickup-codes', authenticateGuardian, studentController.createPickupCode);
 router.delete('/students/:studentId/pickup-codes/:codeId', authenticateGuardian, studentController.revokePickupCode);

@@ -48,6 +48,7 @@ export default function defineSchool(sequelize: Sequelize) {
       School.hasMany(models.Notification, { foreignKey: 'schoolId', as: 'notifications' });
       School.hasMany(models.Alert, { foreignKey: 'schoolId', as: 'alerts' });
       School.hasMany(models.PickupCode, { foreignKey: 'schoolId', as: 'pickupCodes' });
+      School.hasMany(models.SchoolMessage, { foreignKey: 'schoolId', as: 'schoolMessages' });
       School.hasMany(models.ReportDownload, { foreignKey: 'schoolId', as: 'reportDownloads' });
       School.hasMany(models.AuditLog, { foreignKey: 'schoolId', as: 'auditLogs' });
       School.hasMany(models.Schedule, { foreignKey: 'schoolId', as: 'schedules' });

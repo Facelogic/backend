@@ -16,6 +16,7 @@ import type { PickupInstance } from './pickup.interface.ts';
 import type { PickupCodeInstance } from './pickup-code.interface.ts';
 import type { ReportDownloadInstance } from './report-download.interface.ts';
 import type { ScheduleInstance } from './schedule.interface.ts';
+import type { SchoolMessageInstance } from './school-message.interface.ts';
 import type { SchoolSettingsInstance } from './school-settings.interface.ts';
 import type { ShiftInstance } from './shift.interface.ts';
 import type { StationInstance } from './station.interface.ts';
@@ -64,6 +65,7 @@ export interface SchoolInstance extends Model<SchoolAttributes, SchoolCreationAt
   notifications?: NonAttribute<NotificationInstance[]>;
   alerts?: NonAttribute<AlertInstance[]>;
   pickupCodes?: NonAttribute<PickupCodeInstance[]>;
+  schoolMessages?: NonAttribute<SchoolMessageInstance[]>;
   reportDownloads?: NonAttribute<ReportDownloadInstance[]>;
   auditLogs?: NonAttribute<AuditLogInstance[]>;
   schedules?: NonAttribute<ScheduleInstance[]>;

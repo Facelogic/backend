@@ -4,7 +4,7 @@ Cómo el backend avisa a los apoderados cuando un alumno sigue sin ser recogido 
 
 > Estado: **implementado** el cálculo, el registro, la programación y el **envío por Web Push** a la app de padres (§6).
 
-Código: `src/modules/pickup-reminder/pickup-reminder.service.ts` (función `sendDueReminders`), programado desde `src/server.ts`.
+Código: `src/modules/pickup-reminder/pickup-reminder.service.ts` (función `sendDueReminders`), programado desde `src/server.ts` y, en Vercel, desde `vercel.json` (§7).
 
 ---
 
@@ -61,6 +61,7 @@ Un alumno recibe un recordatorio cuando se cumple todo lo siguiente:
 
 - Está **activo** (`Student.active`) y asignado a un **aula habilitada** (`Classroom.status = 1`).
 - Su aula está vinculada (`ClassroomSchedule`) a un **horario activo** (`Schedule.status = 1`) que **aplica hoy**: hoy es uno de sus `days` y, si es temporal, está dentro de `startDate`–`endDate`.
+- **Entró hoy**: tiene una entrada (`Arrival`) de hoy, igual que en `GET /api/pickups/uncollected`. Un alumno que faltó, o cualquiera en un feriado, no recibe avisos.
 - **No tiene recojo registrado hoy**: no hay `Pickup` con `occurredAt` de hoy y estado `AUTHORIZED` o `MANUAL`. Un recojo `DENIED` **no** cuenta como recogido.
 - **Ningún tutor respondió hoy "Ya voy en camino"** (`Notification.response = 'ON_MY_WAY'` en un `REMINDER` de hoy).
 - Ya le toca el siguiente recordatorio (§3) y no ha llegado al máximo.
@@ -126,7 +127,17 @@ El conteo de recordatorios (§5) usa las filas, no si llegaron: un recordatorio 
 
 ### Despliegue en Vercel (serverless)
 
-El intervalo de `server.ts` solo corre con un servidor que se mantiene encendido (`npm start` / `npm run dev`). En Vercel serverless **no se ejecuta solo**: hace falta una tarea programada (Vercel Schedules / cron, cada minuto) que llame a `sendDueReminders()`, por ejemplo mediante un endpoint interno protegido.
+El intervalo de `server.ts` solo corre con un servidor que se mantiene encendido (`npm start` / `npm run dev`). En Vercel lo reemplaza la tarea `pickup-reminders` de `vercel.json` (Vercel Schedules):
+
+- Llama a `POST /api/internal/pickup-reminders` cada minuto, de 06:00 a 23:59 (hora de Lima). De madrugada no corre, para no mantener encendida la base de datos.
+- La ruta exige `Authorization: Bearer <CRON_SECRET>`, que Vercel envía solo. Sin `CRON_SECRET` en el servidor responde **503** y no envía nada.
+- Responde `{ "status": true, "data": { "reminded": 3 } }` (alumnos avisados).
+
+**Para activarla en producción.** Mientras la estación no envíe las entradas a `POST /api/arrivals/station`, la tarea corre pero no avisa a nadie:
+
+1. ✅ Variables en Vercel (Production), creadas el 30/12/2026: `CRON_SECRET`, `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY` y `WEB_PUSH_SUBJECT`.
+   Las claves `WEB_PUSH_*` no se deben cambiar: las familias tendrían que volver a activar las notificaciones.
+2. **Pendiente:** desplegar a producción y revisar las ejecuciones en Vercel → Schedules.
 
 ---
 
@@ -137,6 +148,7 @@ El intervalo de `server.ts` solo corre con un servidor que se mantiene encendido
 | `reminderEnabled = false` | No se envía ningún recordatorio en ese colegio. |
 | Alumno recogido a las 14:10 (tras el recordatorio 1) | Recibió el 1/3; no recibe más. |
 | Un tutor responde "Ya voy en camino" a las 14:05 | No se envían más recordatorios ese día a nadie, aunque luego no llegue. |
+| Alumno sin entrada registrada hoy (faltó, feriado) | No recibe recordatorios. |
 | Recojo `DENIED` a las 13:20 | Sigue contando como no recogido; recibe los recordatorios. |
 | `reminderRepeats = 0` | Solo se envía el primer recordatorio (1/1). |
 | Horario inactivo, eliminado o temporal vencido | No genera recordatorios. |

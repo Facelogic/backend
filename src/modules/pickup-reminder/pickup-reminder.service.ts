@@ -10,7 +10,7 @@ import { limaDayStart, limaIsoDate, limaTime } from "../../utils/date.util.ts";
 import { appliesOn, DEFAULT_PICKUP_TIME, toMinutes } from "../schedule/schedule.service.ts";
 
 // Pickup reminders: once a schedule's pickup window closes (endTime + "SchoolSettings"."pickupTime"), the guardians
-// of each student of its classrooms not picked up yet that day are reminded:
+// of each student of its classrooms that arrived and wasn't picked up yet that day are reminded:
 //   - the first reminder reminderMinutes after the window closes;
 //   - then one every reminderIntervalMin, up to reminderRepeats more (1 + reminderRepeats reminders in all);
 //   - only while the school has reminderEnabled, and they stop as soon as the student is picked up
@@ -73,7 +73,7 @@ function isDue(student: PendingStudent, schedule: ScheduleInstance, settings: Re
 }
 
 // Sends the reminders due at `now`. Returns how many students were reminded. Meant to run every minute
-// (server.ts); safe to run concurrently from several instances (only one does the work at a time).
+// (server.ts, or POST /api/internal/pickup-reminders on Vercel); safe to run concurrently from several instances (only one does the work at a time).
 export async function sendDueReminders(now = new Date()): Promise<number> {
     // Recorded inside the transaction, sent once it commits.
     const outbox: { guardianId: string; source: MessageSource }[] = [];
@@ -129,7 +129,8 @@ export async function sendDueReminders(now = new Date()): Promise<number> {
 }
 
 // The students that are owed a reminder now: in an enabled classroom linked to an active schedule that applies
-// today, not picked up today (a DENIED pickup doesn't count), with no guardian on the way and due a reminder by now (see isDue).
+// today, that arrived today ("Arrival", same rule as listUncollected: absent students and holidays get none), not picked
+// up today (a DENIED pickup doesn't count), with no guardian on the way and due a reminder by now (see isDue).
 // A student with several schedules today follows the one that ends last.
 export async function findDueReminders(now: Date, transaction: Transaction): Promise<Reminder[]> {
     const today = limaIsoDate(now);
@@ -156,6 +157,7 @@ export async function findDueReminders(now: Date, transaction: Transaction): Pro
                                FROM "Notification" n
                               WHERE n."studentId" = st."id" AND n."type" = 'REMINDER' AND n."sentAt" >= :dayStart) r ON true
           WHERE cs."scheduleId" IN (:scheduleIds)
+            AND EXISTS (SELECT 1 FROM "Arrival" a WHERE a."studentId" = st."id" AND a."occurredAt" >= :dayStart)
             AND NOT EXISTS (SELECT 1 FROM "Pickup" p
                              WHERE p."studentId" = st."id" AND p."occurredAt" >= :dayStart AND p."status" <> 'DENIED')
             AND NOT EXISTS (SELECT 1 FROM "Notification" n
@@ -251,6 +253,7 @@ function formatWaiting(minutes: number): string {
 // their enabled classroom; with several, the one that ends last. Longest waiting first.
 // Each row has the reminders sent today and who answered to be on the way (notes), and the primary guardian to call (call; null without one).
 // reminder: minutes of the automatic reminder ("SchoolSettings"."reminderMinutes"), null when reminders are off.
+// pickupTime: the first reminder goes out at exit + pickupTime + reminder.
 // A SUPERADMIN must send schoolId; any other role gets its own school.
 export async function listUncollected(schoolIdParam: unknown, currentUser?: UserInstance): Promise<UncollectedList> {
     const schoolId = resolveSchoolId(currentUser, schoolIdParam);
@@ -260,7 +263,7 @@ export async function listUncollected(schoolIdParam: unknown, currentUser?: User
     const minute = toMinutes(limaTime(now));
 
     const settings = (await settingsOf([schoolId])).get(schoolId)!;
-    const result: UncollectedList = { date: now.toISOString(), reminder: settings.reminderEnabled ? settings.reminderMinutes : null, rows: [] };
+    const result: UncollectedList = { date: now.toISOString(), reminder: settings.reminderEnabled ? settings.reminderMinutes : null, pickupTime: settings.pickupTime, rows: [] };
 
     const schedules = (await Schedule.findAll({ where: { schoolId, status: 1 } })).filter((schedule) => appliesOn(schedule, today));
     if (!schedules.length) return result;

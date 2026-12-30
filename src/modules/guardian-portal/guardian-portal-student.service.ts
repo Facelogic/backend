@@ -20,7 +20,7 @@ import {
 } from "../../db/models/index.ts";
 import { CodeStatus, type ValidationMethod } from "../../db/models/enums.ts";
 import { checkGuardianDocument, normalizeDocument, parseRequiredText } from "../../helper/guardian.helper.ts";
-import { insertPickupCode } from "../../helper/pickup-code.helper.ts";
+import { insertPickupCode, pickupCodeExpiry } from "../../helper/pickup-code.helper.ts";
 import type { AuthorizationInstance } from "../../interfaces/models/authorization.interface.ts";
 import type { GuardianInstance } from "../../interfaces/models/guardian.interface.ts";
 import type { PickupCodeInstance } from "../../interfaces/models/pickup-code.interface.ts";
@@ -352,16 +352,18 @@ export async function rectifyPickup(studentId: string, pickupId: string, input: 
 // ---- Temporary pickup code
 
 // POST /api/guardian-portal/students/:studentId/pickup-codes. When none of the authorized adults can go, the guardian
-// creates a code for one person (name + document) valid 12 hours; that person shows it at the door with its ID and
+// creates a code for one person (name + document) valid for the school's codeValidity; that person shows it at the door with its ID and
 // the code stops working once the pickup is registered. Follows "SchoolSettings": codeEnabled, codeIssuer
 // (PRIMARY_GUARDIANS = tutors only, ALL_GUARDIANS = any guardian linked to the student) and codesPerStudentPerDay.
 export async function createPickupCode(studentId: string, input: PickupCodeRequest, user?: UserInstance): Promise<PickupCodeCreated> {
     const { guardian, authorization, student } = await findLink(studentId, user, { tutorOnly: false });
-    const settings = await SchoolSettings.findByPk(student.schoolId, { attributes: ['codeEnabled', 'codeIssuer', 'codesPerStudentPerDay'] });
+    const settings = await SchoolSettings.findByPk(student.schoolId, { attributes: ['codeEnabled', 'codeIssuer', 'codesPerStudentPerDay', 'codeValidity'] });
     if (!(settings?.codeEnabled ?? true)) throw new HttpError(403, 'El colegio no permite códigos de recojo');
     if ((settings?.codeIssuer ?? 'PRIMARY_GUARDIANS') === 'PRIMARY_GUARDIANS' && !authorization.isPrimaryGuardian) {
         throw new HttpError(403, 'Solo los tutores pueden generar códigos de recojo');
     }
+    const now = new Date();
+    const expiresAt = pickupCodeExpiry(settings?.codeValidity ?? 'UNTIL_18H', now);
 
     const recipientName = parseRequiredText('recipientName', input.recipientName, 120);
     const recipientDocumentTypeId = String(input.recipientDocumentTypeId ?? '').trim();
@@ -371,7 +373,7 @@ export async function createPickupCode(studentId: string, input: PickupCodeReque
 
     const perDay = settings?.codesPerStudentPerDay ?? 1;
     const createdToday = await PickupCode.count({
-        where: { studentId: student.id, createdAt: { [Op.gte]: limaDayStart(limaIsoDate(new Date()))! }, status: { [Op.ne]: 'REVOKED' } },
+        where: { studentId: student.id, createdAt: { [Op.gte]: limaDayStart(limaIsoDate(now))! }, status: { [Op.ne]: 'REVOKED' } },
     });
     if (createdToday >= perDay) throw new HttpError(409, `Ya se generó el máximo de códigos de recojo de hoy para el alumno (${perDay})`);
 
@@ -382,6 +384,7 @@ export async function createPickupCode(studentId: string, input: PickupCodeReque
         recipientName,
         recipientDocumentTypeId,
         recipientDocument,
+        expiresAt,
     });
     return { id: pickupCode.id, code, recipientName, recipientDocument, expiresAt: pickupCode.expiresAt.toISOString() };
 }

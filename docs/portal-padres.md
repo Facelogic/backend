@@ -424,7 +424,9 @@ Sirve cuando ninguna de las personas autorizadas puede recoger al alumno.
 { "status": true, "data": { "id": "…", "code": "K7M2QX9P", "recipientName": "Rosa Quispe Huamán", "recipientDocument": "43218765", "expiresAt": "2026-12-12T02:00:00.000Z" } }
 ```
 
-- **Dura 12 horas** y es para una persona concreta. El código solo se devuelve aquí, porque se guarda su hash: el padre
+- **Vence según `codeValidity` del colegio:** `FOUR_HOURS`, 4 horas después de crearlo; `UNTIL_18H` (por defecto), a las
+  18:00 de Lima de ese día. Con `UNTIL_18H`, desde las 18:00 responde **422** `Los códigos de hoy vencieron a las 18:00. Crea uno mañana.`
+- Es para una persona concreta. El código solo se devuelve aquí, porque se guarda su hash: el padre
   se lo comparte a esa persona.
 - Respeta la configuración del colegio:
   - `codeEnabled`: si es `false`, responde 403.
@@ -562,6 +564,29 @@ Mensajes del usuario, del más reciente al más antiguo. Filtros: `studentId`, `
 | PUT | `/notifications/:id/read` | Marca un mensaje como leído (se guarda la primera vez). Devuelve el mensaje. |
 | PUT | `/notifications/read-all` | `{ "studentId"? }`. Marca todos (o los de un alumno). Devuelve `{ updated }`. |
 
+### `GET /school-messages`
+
+Mensajes que escribe el colegio (a todo el colegio o a un aula). Solo los reciben los **tutores**. Del más reciente al más
+antiguo, con `page` y `pageSize`. Van aparte de `/notifications`, y su `unread` también se cuenta aparte.
+
+```json
+{
+  "status": true,
+  "data": {
+    "items": [
+      { "id": "…", "title": "Reunión de padres", "body": "…", "school": "Colegio San José", "classroom": null, "sentAt": "…", "read": false, "readAt": null }
+    ],
+    "pagination": { "page": 1, "pageSize": 10, "total": 1, "totalPages": 1 },
+    "unread": 1
+  }
+}
+```
+
+- `classroom`: `{ id, name }`, o `null` si es para todo el colegio.
+- `PUT /school-messages/:id/read` lo marca como leído y lo devuelve.
+- Si el colegio elimina el mensaje, desaparece de la lista.
+- Notificación push: `data: { type: "SCHOOL_MESSAGE", schoolMessageId }`, con `url: "/"` y el texto recortado a 200 caracteres.
+
 ### `GET /students/:studentId/history`
 
 Recojos del alumno (sin los `DENIED`), del más reciente al más antiguo, paginados (`{ items, pagination }`). Filtros:
@@ -652,11 +677,11 @@ Base de datos (con `npm run db:migrate` o los scripts de `src/db/sql/dev/`):
   `recipientDocument` + `recipientDocumentTypeId`.
 - `20261215000000-guardian-app-messaging`: crea `PushSubscription`, `PickupReview` y `PasswordReset`, agrega
   `Notification.channel` y copia a `PickupReview` las respuestas ya guardadas en los avisos de salida.
+- `20261230000000-create-school-message`: crea `SchoolMessage` y `SchoolMessageRecipient`.
 
 ## Limitaciones
 
 - `User.email` y `User.document` son únicos en todo el sistema. Una persona que es tutor en dos colegios, o que también es
   personal del colegio con el mismo correo o documento, solo puede tener una cuenta: la segunda recibe 409.
-- La configuración `codeValidity` del colegio (`UNTIL_18H` / `FOUR_HOURS`) no se usa: el código temporal siempre dura 12 horas.
 - Los tutores registrados antes de este cambio no tienen correo: el colegio debe agregárselo
   (`PUT /api/guardians/:id` con `email`), y en ese momento se les envía su código.

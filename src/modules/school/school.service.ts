@@ -8,7 +8,7 @@ import type { SchoolAttributes, SchoolCreationAttributes, SchoolInstance } from 
 import type { SchoolInput, SchoolItem, SchoolListFilters, SchoolOption, SchoolStatusInput } from "../../interfaces/school.interface.ts";
 import { parsePhone } from "../../helper/phone.helper.ts";
 import { dateOrEmpty, PHOTO_SERVICE_LABELS, statusLabel, textOrEmpty, type ExportRow } from "../../helper/export.helper.ts";
-import { formattedDate } from "../../utils/date.util.ts";
+import { limaDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { containsPattern, isUuid } from "../../utils/text.util.ts";
 import type { ScheduleInput } from "../../interfaces/schedule.interface.ts";
@@ -85,7 +85,7 @@ function toItem(school: SchoolInstance, scheduleContext?: scheduleService.Schedu
         appPublishedAt: isoOrNull(school.appPublishedAt),
         contractSignedAt: isoOrNull(school.contractSignedAt),
         status: STATUS_BY_VALUE[school.status] ?? 'INACTIVE',
-        createdDate: formattedDate(school.createdAt),
+        createdDate: limaDate(school.createdAt),
         stationCount: Number(school.get('stationCount') ?? 0),
         totalStationCount: Number(school.get('totalStationCount') ?? 0),
         ...(school.schedules && { schedules: school.schedules.map((schedule) => scheduleService.toItem(schedule, scheduleContext)) }),

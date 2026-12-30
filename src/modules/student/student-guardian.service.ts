@@ -17,7 +17,7 @@ import type { GuardianInstance } from "../../interfaces/models/guardian.interfac
 import type { StudentInstance } from "../../interfaces/models/student.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import { GuardianKind, type StudentGuardianInput, type StudentGuardianItem } from "../../interfaces/student-guardian.interface.ts";
-import { formattedDate, limaIsoDate } from "../../utils/date.util.ts";
+import { limaDate, limaIsoDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { parseBoolean } from "../../utils/parse.util.ts";
 import { isUuid } from "../../utils/text.util.ts";
@@ -118,7 +118,7 @@ function toItem(authorization: AuthorizationInstance, today: string): StudentGua
         hasAccount: guardian.userId !== null,
         invitationExpiresAt: guardian.userId === null && guardian.invitationExpiresAt ? guardian.invitationExpiresAt.toISOString() : null,
         hasFaceEnrollment: Boolean(guardian.faceEnrollment),
-        createdDate: formattedDate(authorization.createdAt),
+        createdDate: limaDate(authorization.createdAt),
     };
 }
 

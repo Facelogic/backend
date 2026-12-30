@@ -1,0 +1,11 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "schedules": {
+    "pickup-reminders": {
+      "schedule": "* 6-23 * * *",
+      "timezone": "America/Lima",
+      "path": "/api/internal/pickup-reminders",
+      "requestMethod": "POST"
+    }
+  }
+}

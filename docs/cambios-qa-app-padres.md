@@ -5,9 +5,9 @@
 | 1 | "Olvidé mi contraseña" responde 500 | Código corregido y variable configurada; **falta desplegar** |
 | 2 | Entradas en el historial | Rutas nuevas `GET .../history/days` y `POST /api/arrivals/station`; **falta que la estación la use** |
 | 3 | "Ya voy en camino" | Ruta nueva `POST .../reminders/on-my-way` |
-| 4 | Mensajes del colegio | Por decidir |
+| 4 | Mensajes del colegio | Creados: rutas `/school-messages` |
 
-No hay migraciones. El detalle de cada ruta está en [portal-padres.md](portal-padres.md).
+Solo el punto 4 tiene migración. El detalle de cada ruta está en [portal-padres.md](portal-padres.md).
 
 ## 1. `POST /guardian-portal/password/forgot`
 
@@ -57,13 +57,14 @@ Con la misma sesión que `POST /api/pickups/station`.
 - `GET .../reminders` trae `onMyWay`, y el colegio lo ve en las notas de `GET /api/pickups/uncollected`.
 - Solo puede responder quien recibió un recordatorio ese día; los demás reciben 409.
 
-> ⚠️ **En el despliegue de Vercel:** faltan `WEB_PUSH_PUBLIC_KEY` y `WEB_PUSH_PRIVATE_KEY`, así que los avisos se registran
-> pero no llegan al celular. Además, el repositorio no define una tarea programada que envíe los recordatorios (ver
-> [recordatorios-recojo.md](recordatorios-recojo.md) §7).
+> **Actualización (30/12/2026):** las claves `WEB_PUSH_*` ya están en Vercel y la tarea que envía los recordatorios está en
+> `vercel.json`. Las dos cosas se aplican en el próximo despliegue. Los recordatorios exigen ahora que el alumno tenga una
+> entrada de hoy (ver [recordatorios-recojo.md](recordatorios-recojo.md) §7).
 
-## 4. Mensajes del colegio: por decidir
+## 4. Mensajes del colegio
 
-- ¿Quién escribe: solo APP_ADMIN o también DOOR_STAFF?
-- ¿A quién: todo el colegio, un nivel, un aula o un alumno?
-- ¿Solo tutores, o también adultos autorizados?
-- ¿Se puede responder, adjuntar archivos, editar o borrar?
+Escribe solo el administrador del colegio, a todo el colegio o a un aula, y los reciben solo los tutores. No hay
+respuestas, adjuntos ni edición; el colegio puede eliminar un mensaje y deja de verse en la app.
+
+La app usa `GET /guardian-portal/school-messages` y `PUT /guardian-portal/school-messages/:id/read`, una propuesta por
+confirmar (ver [portal-padres.md](portal-padres.md) §9). Requieren la migración `20261230000000-create-school-message`.

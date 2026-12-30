@@ -539,6 +539,28 @@ CREATE TABLE "PickupReview" (
 );
 
 -- CreateTable
+CREATE TABLE "SchoolMessage" (
+    "id" UUID NOT NULL,
+    "schoolId" UUID NOT NULL,
+    "classroomId" UUID,
+    "title" VARCHAR(100) NOT NULL,
+    "body" VARCHAR(2000) NOT NULL,
+    "sentById" UUID,
+    "sentAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "SchoolMessage_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "SchoolMessageRecipient" (
+    "schoolMessageId" UUID NOT NULL,
+    "guardianId" UUID NOT NULL,
+    "readAt" TIMESTAMPTZ(3),
+
+    CONSTRAINT "SchoolMessageRecipient_pkey" PRIMARY KEY ("schoolMessageId", "guardianId")
+);
+
+-- CreateTable
 CREATE TABLE "PasswordReset" (
     "id" UUID NOT NULL,
     "userId" UUID NOT NULL,
@@ -878,6 +900,12 @@ CREATE INDEX "PushSubscription_guardianId_idx" ON "PushSubscription"("guardianId
 
 -- CreateIndex
 CREATE UNIQUE INDEX "PickupReview_pickupId_guardianId_key" ON "PickupReview"("pickupId", "guardianId");
+
+-- CreateIndex
+CREATE INDEX "SchoolMessage_schoolId_sentAt_idx" ON "SchoolMessage"("schoolId", "sentAt");
+
+-- CreateIndex
+CREATE INDEX "SchoolMessageRecipient_guardianId_idx" ON "SchoolMessageRecipient"("guardianId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "PasswordReset_tokenHash_key" ON "PasswordReset"("tokenHash");
@@ -1221,3 +1249,18 @@ ALTER TABLE "PickupReview" ADD CONSTRAINT "PickupReview_alertId_fkey" FOREIGN KE
 
 -- AddForeignKey
 ALTER TABLE "PasswordReset" ADD CONSTRAINT "PasswordReset_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SchoolMessage" ADD CONSTRAINT "SchoolMessage_schoolId_fkey" FOREIGN KEY ("schoolId") REFERENCES "School"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SchoolMessage" ADD CONSTRAINT "SchoolMessage_classroomId_fkey" FOREIGN KEY ("classroomId") REFERENCES "Classroom"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SchoolMessage" ADD CONSTRAINT "SchoolMessage_sentById_fkey" FOREIGN KEY ("sentById") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SchoolMessageRecipient" ADD CONSTRAINT "SchoolMessageRecipient_schoolMessageId_fkey" FOREIGN KEY ("schoolMessageId") REFERENCES "SchoolMessage"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SchoolMessageRecipient" ADD CONSTRAINT "SchoolMessageRecipient_guardianId_fkey" FOREIGN KEY ("guardianId") REFERENCES "Guardian"("id") ON DELETE CASCADE ON UPDATE CASCADE;

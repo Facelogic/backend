@@ -170,11 +170,11 @@ const settingsProps: Record<SchoolSettingsField, object> = {
   unopenedMinutes: intProp(1, 10, 'Minutos sin abrir tras los que se marca una notificación'),
   disputeButtonEnabled: boolProp('Botón para que el apoderado dispute un retiro'),
   reminderEnabled: boolProp('Enviar recordatorios'),
-  reminderMinutes: intProp(1, 30, 'Minutos tras la salida para el primer recordatorio'),
+  reminderMinutes: intProp(1, 30, 'Minutos para el primer recordatorio, desde que termina el tiempo de recojo (hora de salida + pickupTime)'),
   reminderRepeats: intProp(0, 2, 'Repeticiones del recordatorio'),
   reminderIntervalMin: intProp(1, 30, 'Minutos entre repeticiones'),
   codeEnabled: boolProp('Permitir códigos de retiro para terceros'),
-  codeValidity: { type: 'string', enum: ['UNTIL_18H', 'FOUR_HOURS'], default: 'UNTIL_18H', description: 'Vigencia del código' },
+  codeValidity: { type: 'string', enum: ['UNTIL_18H', 'FOUR_HOURS'], default: 'UNTIL_18H', description: 'Vigencia del código de recojo: UNTIL_18H = hasta las 18:00 de Lima del día en que se crea (después no se pueden crear); FOUR_HOURS = 4 horas' },
   codesPerStudentPerDay: intProp(1, 1, 'Códigos por alumno por día'),
   codeIssuer: {
     type: 'string',
@@ -326,7 +326,9 @@ const openapi = {
     { name: 'Health' },
     { name: 'Auth', description: 'Sesiones y cuentas' },
     { name: 'Arrivals', description: 'Entrada de los alumnos, registrada por la estación' },
-    { name: 'Reports', description: 'Vista previa de los reportes de asistencia y recojos de un colegio' },
+    { name: 'Reports', description: 'Vista previa y exportación a Excel de los reportes de asistencia y recojos de un colegio' },
+    { name: 'Internal', description: 'Tareas programadas de Vercel (`vercel.json`). No las usan el panel ni la app.' },
+    { name: 'School Messages', description: 'Mensajes del colegio a los tutores (solo APP_ADMIN, siempre de su colegio). Se leen en el portal de padres.' },
     { name: 'Users', description: 'Gestión y exportación a Excel de usuarios (SUPERADMIN / APP_ADMIN)' },
     { name: 'Schools', description: 'Gestión, cambio de estado y exportación a Excel de colegios (solo SUPERADMIN)' },
     { name: 'Stations', description: 'Gestión, cambio de estado, cambio de PIN y exportación a Excel de estaciones (SUPERADMIN; el PIN también lo cambia el APP_ADMIN de su colegio)' },
@@ -413,6 +415,7 @@ const openapi = {
     securitySchemes: {
       cookieAuth: { type: 'apiKey', in: 'cookie', name: 'session', description: 'Cookie httpOnly creada por /api/auth/login' },
       bearerAuth: { type: 'http', scheme: 'bearer', description: 'Token opaco de sesión (clientes que no son navegador)' },
+      cronAuth: { type: 'http', scheme: 'bearer', description: 'CRON_SECRET del servidor (lo envía Vercel); no es un token de sesión' },
       guardianCookieAuth: {
         type: 'apiKey',
         in: 'cookie',
@@ -1331,7 +1334,7 @@ const openapi = {
           code: { type: 'string', example: 'K7M2QX9P', description: 'Solo se devuelve aquí (se guarda su hash)' },
           recipientName: { type: 'string', example: 'Rosa Quispe Huamán' },
           recipientDocument: { type: 'string', example: '43218765' },
-          expiresAt: { type: 'string', format: 'date-time', description: '12 horas después de crearlo' },
+          expiresAt: { type: 'string', format: 'date-time', description: 'Según codeValidity del colegio: 4 horas después de crearlo (FOUR_HOURS) o las 18:00 de Lima de ese día (UNTIL_18H)' },
         },
       },
       PickupCodeCheck: {
@@ -1460,7 +1463,7 @@ const openapi = {
           'Cómo se validó a quien recoge al alumno:\n' +
           '- `FACE`: reconocimiento facial del apoderado.\n' +
           '- `CODE`: código personal del apoderado.\n' +
-          '- `NATIONAL_ID`: documento de identidad (DNI) del apoderado.\n' +
+          '- `NATIONAL_ID`: documento de identidad del apoderado (DNI, pasaporte, carné de extranjería…).\n' +
           '- `UNACCOMPANIED`: el alumno sale solo ("Salió solo"); no hay apoderado.\n' +
           '- `MANUAL`: registro manual del personal (status por defecto MANUAL, que exige `manualReason`).\n\n' +
           'FACE, CODE y NATIONAL_ID identifican a una persona: con status AUTHORIZED y guardianId, el apoderado debe tener una autorización vigente con canPickUp.',
@@ -1513,7 +1516,7 @@ const openapi = {
             example: 'K7M2QX9P',
             description:
               'Código de recojo temporal que generó el tutor en el portal de padres. Obligatorio con method CODE y status AUTHORIZED: ' +
-              'debe ser del alumno, estar vigente (12 horas) y sin usar. Queda usado con este recojo. pickedUpBy por defecto es la persona del código.',
+              'debe ser del alumno, estar vigente y sin usar. Queda usado con este recojo. pickedUpBy por defecto es la persona del código.',
           },
           pickedUpBy: { type: 'string', maxLength: 120, example: 'María Torres' },
           confidence: { type: 'number', minimum: 0, maximum: 100, description: 'Similitud del reconocimiento facial' },
@@ -1583,6 +1586,7 @@ const openapi = {
         properties: {
           date: { type: 'string', format: 'date-time', description: 'Momento de la consulta' },
           reminder: { type: 'integer', nullable: true, example: 30, description: 'Minutos del recordatorio automático; null si está apagado' },
+          pickupTime: { type: 'integer', example: 30, description: 'Tiempo de recojo del colegio (minutos). El primer recordatorio sale a la hora de salida + pickupTime + reminder' },
           rows: { type: 'array', items: ref('UncollectedRow') },
         },
       },
@@ -2176,12 +2180,72 @@ const openapi = {
           areas: { type: 'array', items: ref('ReportOption'), description: 'Áreas del personal del colegio' },
           downloads: {
             type: 'array',
-            description: 'Últimas 5 descargas (vacío mientras no exista la descarga en Excel)',
+            description: 'Últimas 5 descargas (GET /api/reports/export)',
             items: {
               type: 'object',
               properties: { id: { type: 'string', format: 'uuid' }, description: { type: 'string' }, when: { type: 'string' } },
             },
           },
+        },
+      },
+      ReportExport: {
+        type: 'object',
+        description:
+          'Filas de cada hoja; las claves son los nombres de las columnas, en orden. Cantidades y minutos son números (las horas trabajadas y extras, en minutos); null = no aplica.',
+        properties: {
+          detail: {
+            type: 'array',
+            items: { type: 'object', additionalProperties: true },
+            example: [{ 'Fecha': '01/12/2026', 'Documento': '45678912', 'Nombres': 'Ana Quispe', 'Tardanza (min)': 5 }],
+          },
+          summary: {
+            type: 'array',
+            items: { type: 'object', additionalProperties: true },
+            example: [{ 'Documento': '45678912', 'Nombres': 'Ana Quispe', 'Días asistidos': 20 }],
+          },
+          indicators: {
+            type: 'array',
+            items: { type: 'object', properties: { Indicador: { type: 'string', example: 'Registros' }, Valor: { type: 'number', example: 412 } } },
+          },
+        },
+      },
+      SchoolMessageRequest: {
+        type: 'object',
+        required: ['title', 'body'],
+        properties: {
+          title: { type: 'string', maxLength: 100, example: 'Reunión de padres' },
+          body: { type: 'string', maxLength: 2000, description: 'Conserva los saltos de línea' },
+          classroomId: nullableString({ format: 'uuid', description: 'null o ausente = todo el colegio' }),
+        },
+      },
+      SchoolMessageClassroom: {
+        type: 'object',
+        nullable: true,
+        description: 'null = todo el colegio',
+        properties: { id: { type: 'string', format: 'uuid' }, name: { type: 'string', example: '5.° B Primaria' } },
+      },
+      SchoolMessage: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          title: { type: 'string', example: 'Reunión de padres' },
+          body: { type: 'string' },
+          classroom: ref('SchoolMessageClassroom'),
+          sentBy: nullableString({ example: 'Rosa Díaz', description: 'Nombre de quien lo envió' }),
+          sentAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      ReceivedSchoolMessage: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', format: 'uuid' },
+          title: { type: 'string', example: 'Reunión de padres' },
+          body: { type: 'string' },
+          school: { type: 'string', example: 'Colegio San José' },
+          classroom: ref('SchoolMessageClassroom'),
+          sentAt: { type: 'string', format: 'date-time' },
+          read: { type: 'boolean' },
+          readAt: nullableString({ format: 'date-time' }),
         },
       },
       UserSummary: {
@@ -2936,7 +3000,7 @@ const openapi = {
         summary: 'Eliminar aula',
         description:
           'Eliminación definitiva. No se permite mientras el aula tenga alumnos activos; los alumnos eliminados (inactivos) que ' +
-          'aún la tenían quedan sin aula (su historial de llegadas y recojos se conserva).',
+          'aún la tenían quedan sin aula (su historial de llegadas y recojos se conserva). También se eliminan los mensajes enviados a esa aula.',
         security: bearer,
         parameters: [idParam],
         responses: {
@@ -4113,7 +4177,7 @@ const openapi = {
         summary: 'Generar un código de recojo temporal',
         description:
           'Cuando ninguna de las personas autorizadas puede recoger al alumno: código para una persona concreta (nombre y documento), ' +
-          'válido 12 horas y de un solo uso (se desactiva al registrar el recojo). Sigue la configuración del colegio: codeEnabled, ' +
+          'de un solo uso (se desactiva al registrar el recojo). Sigue la configuración del colegio: codeValidity (vigencia), codeEnabled, ' +
           'codeIssuer (PRIMARY_GUARDIANS = solo tutores) y codesPerStudentPerDay.',
         security: guardianBearer,
         parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
@@ -4125,6 +4189,7 @@ const openapi = {
           403: errorResponse('El colegio no usa códigos o solo los tutores pueden generarlos'),
           404: errorResponse('Alumno no encontrado o sin vínculo vigente'),
           409: errorResponse('Se alcanzó el máximo de códigos de hoy para el alumno'),
+          422: errorResponse('Con codeValidity UNTIL_18H, ya pasaron las 18:00: no se pueden crear códigos hasta mañana'),
         },
       },
     },
@@ -4912,6 +4977,108 @@ const openapi = {
           401: unauthorized,
           403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
         },
+      },
+    },
+    '/api/reports/export': {
+      get: {
+        tags: ['Reports'],
+        summary: 'Filas del Excel de un reporte (SUPERADMIN / APP_ADMIN / DOOR_STAFF)',
+        description:
+          'Mismos filtros que la vista previa, con todas las filas del periodo (máximo 12 meses). El panel arma el .xlsx. Cada descarga se registra ' +
+          'y aparece en `downloads` de la vista previa.',
+        security: bearer,
+        parameters: [
+          query('data', { type: 'string', enum: ['asistencia', 'recojos'], default: 'asistencia' }, 'Datos del reporte'),
+          query('period', { type: 'string', enum: ['hoy', 'semana', 'mes-actual', 'mes', 'rango'], default: 'mes-actual' }, 'Periodo'),
+          query('month', { type: 'integer', minimum: 1, maximum: 12 }, 'Obligatorio con period = mes'),
+          query('year', { type: 'integer', minimum: 2000, maximum: 2100 }, 'Obligatorio con period = mes'),
+          query('from', { type: 'string', format: 'date' }, 'Obligatorio con period = rango (inclusive)'),
+          query('to', { type: 'string', format: 'date' }, 'Obligatorio con period = rango (inclusive)'),
+          query('area', { type: 'string' }, 'Área exacta del personal (solo asistencia)'),
+          query('shiftId', { type: 'string', format: 'uuid' }, 'Turno con el que se registró la asistencia (solo asistencia)'),
+          query('schoolId', { type: 'string', format: 'uuid' }, 'Obligatorio solo para SUPERADMIN'),
+        ],
+        responses: {
+          200: ok('Hojas del Excel', ref('ReportExport')),
+          400: errorResponse('Parámetro inválido o faltante, o periodo mayor de 12 meses'),
+          401: unauthorized,
+          403: errorResponse('Rol sin permiso o cuenta sin colegio asignado'),
+        },
+      },
+    },
+    '/api/internal/pickup-reminders': {
+      post: {
+        tags: ['Internal'],
+        summary: 'Enviar los recordatorios de recojo pendientes',
+        description:
+          'La llama Vercel cada minuto, de 06:00 a 23:59 (hora de Lima). Avisa por los alumnos con entrada de hoy, sin recojo y a los que ya les toca un recordatorio. ' +
+          'Repetir la llamada no duplica avisos.',
+        security: [{ cronAuth: [] }],
+        responses: {
+          200: ok('Recordatorios enviados', { type: 'object', properties: { reminded: { type: 'integer', example: 3, description: 'Alumnos por los que se avisó' } } }),
+          401: errorResponse('CRON_SECRET ausente o incorrecto en la petición'),
+          503: errorResponse('El servidor no tiene CRON_SECRET: tareas desactivadas'),
+        },
+      },
+    },
+    '/api/school-messages': {
+      get: {
+        tags: ['School Messages'],
+        summary: 'Mensajes enviados por el colegio, del más reciente al más antiguo (APP_ADMIN)',
+        security: bearer,
+        parameters: [...paginationParams],
+        responses: { 200: okItems('Página de mensajes', ref('SchoolMessage')), 400: errorResponse('Paginación inválida'), 401: unauthorized, 403: forbidden },
+      },
+      post: {
+        tags: ['School Messages'],
+        summary: 'Enviar un mensaje a los tutores de todo el colegio o de un aula (APP_ADMIN)',
+        description:
+          'Lo reciben los tutores con autorización vigente de alumnos activos, no los autorizados a recoger. La notificación al celular ' +
+          'solo llega a quienes tienen `receivesNotifications`; los demás lo ven en la app.',
+        security: bearer,
+        requestBody: { required: true, content: json('SchoolMessageRequest') },
+        responses: {
+          201: ok('Mensaje enviado', {
+            allOf: [ref('SchoolMessage'), { type: 'object', properties: { recipients: { type: 'integer', example: 120, description: 'Tutores que lo reciben' } } }],
+          }),
+          400: errorResponse('title o body faltante o demasiado largo'),
+          401: unauthorized,
+          403: forbidden,
+          404: errorResponse('Aula no encontrada (o de otro colegio)'),
+        },
+      },
+    },
+    '/api/school-messages/{id}': {
+      delete: {
+        tags: ['School Messages'],
+        summary: 'Eliminar un mensaje: deja de verse en la app de las familias (APP_ADMIN)',
+        description: 'La notificación que ya llegó al celular no se puede retirar.',
+        security: bearer,
+        parameters: [idParam],
+        responses: { 200: okId('Mensaje eliminado'), 401: unauthorized, 403: forbidden, 404: errorResponse('Mensaje no encontrado (o de otro colegio)') },
+      },
+    },
+    '/api/guardian-portal/school-messages': {
+      get: {
+        tags: ['Guardian Portal'],
+        summary: 'Mensajes del colegio recibidos como tutor',
+        description: 'Del más reciente al más antiguo. `unread` cuenta todos los no leídos.',
+        security: guardianBearer,
+        parameters: [...paginationParams],
+        responses: {
+          200: okItems('Página de mensajes', ref('ReceivedSchoolMessage'), { unread: { type: 'integer', example: 1 } }),
+          400: errorResponse('Paginación inválida'),
+          401: unauthorized,
+        },
+      },
+    },
+    '/api/guardian-portal/school-messages/{id}/read': {
+      put: {
+        tags: ['Guardian Portal'],
+        summary: 'Marcar un mensaje del colegio como leído',
+        security: guardianBearer,
+        parameters: [idParam],
+        responses: { 200: ok('Mensaje', ref('ReceivedSchoolMessage')), 401: unauthorized, 404: errorResponse('Mensaje no encontrado') },
       },
     },
     '/api/dashboard/user-summary': {

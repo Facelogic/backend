@@ -1,13 +1,3 @@
-export const formattedDate = (date: Date) => {
-    const day = String(date.getDate()).padStart(2, '0');
-    const month = String(date.getMonth() + 1).padStart(2, '0'); // Los meses van de 0 a 11
-    const year = date.getFullYear();
-
-    const formattedDate = `${day}/${month}/${year}`;
-
-    return formattedDate;
-}
-
 // ---- Lima time (America/Lima, UTC-5 all year, no DST), independent of the server's timezone.
 export const LIMA_TIME_ZONE = 'America/Lima';
 const LIMA_OFFSET = '-05:00';

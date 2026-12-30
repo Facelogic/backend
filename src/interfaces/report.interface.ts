@@ -4,7 +4,7 @@ export type ReportData = (typeof ReportData)[number];
 export const ReportPeriod = ['hoy', 'semana', 'mes-actual', 'mes', 'rango'] as const;
 export type ReportPeriod = (typeof ReportPeriod)[number];
 
-// Query string of GET /api/reports/preview.
+// Query string of GET /api/reports/preview and /export.
 export interface ReportFilters {
     data?: unknown; // default asistencia
     period?: unknown; // default mes-actual
@@ -35,4 +35,15 @@ export interface ReportPreview extends ReportContent {
     shifts: ReportOption[];
     areas: ReportOption[];
     downloads: { id: string; description: string; when: string }[];
+}
+
+// Row of a sheet: its keys are the column names, in order. null = empty cell.
+export type ReportRow = Record<string, string | number | null>;
+
+// Response of GET /api/reports/export: one list of rows per sheet. Minutes (including worked and extra hours) and
+// quantities are numbers.
+export interface ReportExport {
+    detail: ReportRow[];
+    summary: ReportRow[];
+    indicators: { Indicador: string; Valor: number }[];
 }

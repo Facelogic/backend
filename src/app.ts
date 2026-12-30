@@ -32,6 +32,8 @@ import guardianRoutes from './modules/guardian/guardian.routes.ts';
 import guardianPortalRoutes from './modules/guardian-portal/guardian-portal.routes.ts';
 import alertRoutes from './modules/alert/alert.routes.ts';
 import arrivalRoutes from './modules/arrival/arrival.routes.ts';
+import internalRoutes from './modules/internal/internal.routes.ts';
+import schoolMessageRoutes from './modules/school-message/school-message.routes.ts';
 import reportRoutes from './modules/report/report.routes.ts';
 
 const app = express();
@@ -93,6 +95,8 @@ app.use('/api/guardian-portal', guardianPortalRoutes);
 app.use('/api/alerts', alertRoutes);
 app.use('/api/reports', reportRoutes);
 app.use('/api/arrivals', arrivalRoutes);
+app.use('/api/school-messages', schoolMessageRoutes);
+app.use('/api/internal', internalRoutes);
 
 app.use((req, res) => {
   res.status(404).json({ error: 'Recurso no encontrado' });

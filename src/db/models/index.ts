@@ -30,6 +30,8 @@ import definePushSubscription from './push-subscription.ts';
 import defineReportDownload from './report-download.ts';
 import defineRole from './role.ts';
 import defineSchoolSettings from './school-settings.ts';
+import defineSchoolMessageRecipient from './school-message-recipient.ts';
+import defineSchoolMessage from './school-message.ts';
 import defineSchool from './school.ts';
 import defineSession from './session.ts';
 import defineShift from './shift.ts';
@@ -80,6 +82,8 @@ const models = {
   PickupReview: definePickupReview(sequelize),
   PushSubscription: definePushSubscription(sequelize),
   PasswordReset: definePasswordReset(sequelize),
+  SchoolMessage: defineSchoolMessage(sequelize),
+  SchoolMessageRecipient: defineSchoolMessageRecipient(sequelize),
   FaceParameters: defineFaceParameters(sequelize),
   ReportDownload: defineReportDownload(sequelize),
   AuditLog: defineAuditLog(sequelize),
@@ -125,6 +129,8 @@ export const {
   PickupReview,
   PushSubscription,
   PasswordReset,
+  SchoolMessage,
+  SchoolMessageRecipient,
   FaceParameters,
   ReportDownload,
   AuditLog,

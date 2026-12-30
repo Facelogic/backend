@@ -1,4 +1,4 @@
-import { formattedDate } from '../utils/date.util.ts';
+import { limaDate } from '../utils/date.util.ts';
 
 // Helpers for the GET .../export endpoints: they return flat rows whose keys are the Excel column
 // headers (in Spanish), so the frontend can turn `data` straight into a sheet (e.g. XLSX.utils.json_to_sheet).
@@ -7,7 +7,7 @@ export type ExportRow = Record<string, string | number>;
 
 export const statusLabel = (status: number) => (status === 1 ? 'Activo' : 'Inactivo');
 
-export const dateOrEmpty = (date: Date | null | undefined) => (date ? formattedDate(date) : '');
+export const dateOrEmpty = (date: Date | null | undefined) => (date ? limaDate(date) : '');
 
 export const textOrEmpty = (value: string | null | undefined) => value ?? '';
 

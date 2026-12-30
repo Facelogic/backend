@@ -13,6 +13,7 @@ import type { PickupInstance } from './pickup.interface.ts';
 import type { ReportDownloadInstance } from './report-download.interface.ts';
 import type { RoleInstance } from './role.interface.ts';
 import type { SchoolInstance } from './school.interface.ts';
+import type { SchoolMessageInstance } from './school-message.interface.ts';
 import type { SessionInstance } from './session.interface.ts';
 import type { StaffInstance } from './staff.interface.ts';
 import type { TimeEntryInstance } from './time-entry.interface.ts';
@@ -52,6 +53,7 @@ export interface UserInstance extends Model<UserAttributes, UserCreationAttribut
   recordedTimeEntries?: NonAttribute<TimeEntryInstance[]>;
   recordedPickups?: NonAttribute<PickupInstance[]>;
   resolvedAlerts?: NonAttribute<AlertInstance[]>;
+  schoolMessagesSentBy?: NonAttribute<SchoolMessageInstance[]>;
   passwordResets?: NonAttribute<PasswordResetInstance[]>;
   createdFaceParameters?: NonAttribute<FaceParametersInstance[]>;
   reportDownloads?: NonAttribute<ReportDownloadInstance[]>;

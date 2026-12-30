@@ -8,7 +8,7 @@ import type { StationCreated, StationInput, StationItem, StationListFilters, Sta
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import { isSuperadmin, resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import { dateOrEmpty, statusLabel, textOrEmpty, type ExportRow } from "../../helper/export.helper.ts";
-import { formattedDate } from "../../utils/date.util.ts";
+import { limaDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { hashPassword } from "../../utils/password.ts";
 import { containsPattern, isUuid } from "../../utils/text.util.ts";
@@ -64,7 +64,7 @@ function toItem(station: StationInstance): StationItem {
         serialNumber: station.serialNumber,
         lastSyncAt: station.lastSyncAt ? station.lastSyncAt.toISOString() : null,
         status: statusKey(station.status),
-        createdDate: formattedDate(station.createdAt),
+        createdDate: limaDate(station.createdAt),
     };
 }
 

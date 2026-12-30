@@ -11,6 +11,7 @@ import type { PickupCodeInstance } from './pickup-code.interface.ts';
 import type { PickupReviewInstance } from './pickup-review.interface.ts';
 import type { PushSubscriptionInstance } from './push-subscription.interface.ts';
 import type { SchoolInstance } from './school.interface.ts';
+import type { SchoolMessageRecipientInstance } from './school-message-recipient.interface.ts';
 import type { UserInstance } from './user.interface.ts';
 
 export interface GuardianAttributes {
@@ -48,4 +49,5 @@ export interface GuardianInstance extends Model<GuardianAttributes, GuardianCrea
   requestedPickupCodes?: NonAttribute<PickupCodeInstance[]>;
   pushSubscriptions?: NonAttribute<PushSubscriptionInstance[]>;
   pickupReviews?: NonAttribute<PickupReviewInstance[]>;
+  schoolMessageRecipients?: NonAttribute<SchoolMessageRecipientInstance[]>;
 }

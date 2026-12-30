@@ -28,6 +28,7 @@ export default function defineClassroom(sequelize: Sequelize) {
       Classroom.belongsTo(models.Staff, { foreignKey: 'staffId', as: 'staff' });
       Classroom.hasMany(models.Student, { foreignKey: 'classroomId', as: 'students' });
       Classroom.hasMany(models.ClassroomSchedule, { foreignKey: 'classroomId', as: 'classroomSchedules' });
+      Classroom.hasMany(models.SchoolMessage, { foreignKey: 'classroomId', as: 'schoolMessages' });
     },
   });
 }

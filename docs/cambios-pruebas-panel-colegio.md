@@ -104,6 +104,7 @@ Vienen ordenados por mayor espera.
   "data": {
     "date": "2026-12-19T19:40:00.000Z",
     "reminder": 30,
+    "pickupTime": 30,
     "rows": [
       {
         "id": "uuid",
@@ -123,6 +124,7 @@ Vienen ordenados por mayor espera.
 |---|---|
 | `date` | Momento de la consulta (ISO). |
 | `reminder` | Minutos del recordatorio automático (`reminderMinutes`); `null` si los recordatorios están apagados. |
+| `pickupTime` | Tiempo de recojo del colegio, en minutos. El primer recordatorio sale a la hora de salida + `pickupTime` + `reminder`. |
 | `rows[].id` | Id del alumno. |
 | `rows[].name` | "Apellidos, Nombres". |
 | `rows[].grade` | Grado, sección y nivel de su aula. |
@@ -135,10 +137,10 @@ Vienen ordenados por mayor espera.
 
 El panel sigue usando `GET /api/students/:id/guardians`, que ya devuelve `canPickUp` y `expired`.
 
-### `GET /api/reports/preview` y la descarga en Excel: pendiente
+### `GET /api/reports/preview` y la descarga en Excel: creados después
 
-No existe un módulo de reportes. Es un trabajo aparte y hay que revisar juntos el modelo `ReportPreview`
-(`Administrador/src/application/ports/report-gateway.ts`).
+Ver [cambios-qa-consola-panel.md](cambios-qa-consola-panel.md) §3 (vista previa) y
+[cambios-panel-colegio-diciembre.md](cambios-panel-colegio-diciembre.md) §1 (Excel).
 
 ---
 

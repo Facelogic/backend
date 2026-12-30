@@ -15,7 +15,7 @@ import type {
     StudentListFilters,
     StudentListItem,
 } from "../../interfaces/student.interface.ts";
-import { formattedDate, limaIsoDate } from "../../utils/date.util.ts";
+import { limaDate, limaIsoDate } from "../../utils/date.util.ts";
 import HttpError from "../../utils/http-error.ts";
 import { parsePagination, toPaginated, type Paginated } from "../../utils/pagination.util.ts";
 import { containsPattern, isUuid } from "../../utils/text.util.ts";
@@ -282,7 +282,7 @@ export async function get(id: string, currentUser?: UserInstance): Promise<Stude
         badgeCode: student.badgeCode,
         schoolId: student.schoolId,
         school: student.school?.name ?? '',
-        createdDate: formattedDate(student.createdAt),
+        createdDate: limaDate(student.createdAt),
     };
 }
 

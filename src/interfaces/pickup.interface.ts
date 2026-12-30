@@ -111,5 +111,6 @@ export interface UncollectedRow {
 export interface UncollectedList {
     date: string; // ISO timestamp of the query
     reminder: number | null; // minutes of the automatic reminder; null when reminders are off
+    pickupTime: number; // pickup window, in minutes: the first reminder goes out at exit + pickupTime + reminder
     rows: UncollectedRow[];
 }
