@@ -20,14 +20,13 @@ export interface SchoolMessageCreated extends SchoolMessageItem {
     recipients: number; // tutors that will see it in the app
 }
 
-// Item of GET /api/guardian-portal/school-messages.
+// Item of GET /api/guardian-portal/messages.
 export interface ReceivedSchoolMessage {
     id: string;
     title: string;
     body: string;
-    school: string;
-    classroom: { id: string; name: string } | null;
+    sentBy: string | null;
+    audience: string; // "Todo el colegio" or the name of the classroom
     sentAt: string;
-    read: boolean;
-    readAt: string | null;
+    readAt: string | null; // of this tutor only
 }

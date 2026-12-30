@@ -12,7 +12,7 @@ import { UserStatus } from '../../constants/user-status.ts';
 import HttpError from '../../utils/http-error.ts';
 import { hashPassword, verifyPassword } from '../../utils/password.ts';
 
-const { auth } = config;
+const { auth, guardianPortal } = config;
 
 const MIN_PASSWORD = 8;
 // Verified when the email is unknown so response time doesn't reveal which emails exist.
@@ -62,6 +62,10 @@ export async function register(input: RegisterInput) {
 const belongsToPortal = (roleCode: string | undefined, portal: SessionPortal) =>
   (roleCode === GUARDIAN_ROLE_CODE) === (portal === 'guardian');
 
+// Panel sessions last a fixed time since the login; parents' web ones are also renewed with use (see validateToken).
+const sessionExpiry = (portal: SessionPortal) =>
+  new Date(Date.now() + (portal === 'guardian' ? guardianPortal.sessionTtlDays * 24 : auth.sessionTtlHours) * 3_600_000);
+
 export async function login(input: LoginInput, portal: SessionPortal = 'admin') {
   const email = normalizeEmail(input.email);
   const { password } = input;
@@ -98,7 +102,7 @@ export async function login(input: LoginInput, portal: SessionPortal = 'admin') 
   }
 
   const token = generateToken();
-  const expiresAt = new Date(Date.now() + auth.sessionTtlHours * 3_600_000);
+  const expiresAt = sessionExpiry(portal);
   await Session.create({ userId: user.id, tokenHash: hashToken(token), expiresAt });
   await user.update({ failedAttempts: 0, lockedUntil: null, lastLoginAt: new Date() });
 
@@ -106,6 +110,7 @@ export async function login(input: LoginInput, portal: SessionPortal = 'admin') 
 }
 
 // Resolves a bearer token to its session + user, or throws 401. A session of the other portal is rejected.
+// `renewed`: its expiresAt was extended (parents' web only), so the cookie must be sent again.
 export async function validateToken(token: string, portal: SessionPortal = 'admin') {
   const session = await Session.findOne({
     where: { tokenHash: hashToken(token) },
@@ -125,10 +130,12 @@ export async function validateToken(token: string, portal: SessionPortal = 'admi
   if (session.user.role?.code === STAFF_ROLE_CODE) throw new HttpError(401, 'Token inválido');
 
   // Throttled so authenticated requests don't each cost a write.
+  let renewed = false;
   if (Date.now() - session.lastActivityAt.getTime() > 60_000) {
-    await session.update({ lastActivityAt: new Date() });
+    renewed = portal === 'guardian';
+    await session.update({ lastActivityAt: new Date(), ...(renewed && { expiresAt: sessionExpiry(portal) }) });
   }
-  return { session, user: session.user };
+  return { session, user: session.user, renewed };
 }
 
 // Deletes the session behind a token, if any. Unknown or expired tokens are a no-op, so logout

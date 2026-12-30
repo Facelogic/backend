@@ -1,5 +1,5 @@
 import { QueryTypes, type Transaction } from "sequelize";
-import { Classroom, School, SchoolMessage, SchoolMessageRecipient, sequelize, User } from "../../db/models/index.ts";
+import { Classroom, SchoolMessage, SchoolMessageRecipient, sequelize, User } from "../../db/models/index.ts";
 import { parseRequiredText } from "../../helper/guardian.helper.ts";
 import { resolveSchoolId } from "../../helper/school-scope.helper.ts";
 import type { SchoolMessageInstance } from "../../interfaces/models/school-message.interface.ts";
@@ -139,15 +139,7 @@ export async function remove(id: string, currentUser?: UserInstance): Promise<vo
 
 // ---- Parents' app
 
-const RECEIVED_INCLUDE = [{
-    model: SchoolMessage,
-    as: 'schoolMessage',
-    required: true,
-    include: [
-        { model: Classroom, as: 'classroom', attributes: ['id', 'name'] },
-        { model: School, as: 'school', attributes: ['name'] },
-    ],
-}];
+const RECEIVED_INCLUDE = [{ model: SchoolMessage, as: 'schoolMessage', required: true, include: MESSAGE_INCLUDE }];
 
 function toReceived(recipient: SchoolMessageRecipientInstance): ReceivedSchoolMessage {
     const message = recipient.schoolMessage!;
@@ -155,15 +147,14 @@ function toReceived(recipient: SchoolMessageRecipientInstance): ReceivedSchoolMe
         id: message.id,
         title: message.title,
         body: message.body,
-        school: message.school?.name ?? '',
-        classroom: classroomOf(message),
+        sentBy: message.sentBy?.name ?? null,
+        audience: message.classroom?.name ?? 'Todo el colegio',
         sentAt: message.sentAt.toISOString(),
-        read: recipient.readAt !== null,
         readAt: recipient.readAt ? recipient.readAt.toISOString() : null,
     };
 }
 
-// GET /api/guardian-portal/school-messages?page&pageSize. Newest first, with the number of unread ones.
+// GET /api/guardian-portal/messages?page&pageSize. Newest first, with the number of unread ones.
 export async function listReceived(filters: PaginationQuery, user?: UserInstance): Promise<Paginated<ReceivedSchoolMessage> & { unread: number }> {
     const guardian = await findOwnGuardian(user);
     const { page, pageSize, limit, offset } = parsePagination(filters);
@@ -180,7 +171,7 @@ export async function listReceived(filters: PaginationQuery, user?: UserInstance
     return { ...toPaginated(rows.map(toReceived), count, page, pageSize), unread };
 }
 
-// PUT /api/guardian-portal/school-messages/:id/read. Idempotent: keeps the first readAt.
+// POST /api/guardian-portal/messages/:id/read. Idempotent: keeps the first readAt.
 export async function markRead(id: string, user?: UserInstance): Promise<ReceivedSchoolMessage> {
     const guardian = await findOwnGuardian(user);
     const recipient = isUuid(id)

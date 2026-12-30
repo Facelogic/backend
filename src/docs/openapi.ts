@@ -951,6 +951,7 @@ const openapi = {
               name: { type: 'string', example: 'Colegio San Martín' },
               phone: nullableString({ example: '014567890' }),
               address: nullableString({ example: 'Av. Los Olivos 123' }),
+              codeValidity: { type: 'string', enum: ['UNTIL_18H', 'FOUR_HOURS'], description: 'Vigencia de los códigos de recojo: hasta las 18:00 de Lima del día en que se crean, o 4 horas' },
             },
           },
           receivesPhotos: { type: 'boolean' },
@@ -1043,8 +1044,8 @@ const openapi = {
               schoolNote: nullableString({ description: 'Nota del colegio al resolverlo' }),
             },
           },
-          canAnswer: { type: 'boolean', description: 'Es tutor del alumno y no hay un reporte abierto de este recojo' },
-          canDispute: { type: 'boolean', description: 'canAnswer y el colegio permite reportar recojos (disputeButtonEnabled)' },
+          canAnswer: { type: 'boolean', description: 'Es tutor del alumno. Puede responder que sí lo reconoce aunque haya un reporte abierto' },
+          canDispute: { type: 'boolean', description: 'canAnswer, el colegio permite reportar recojos (disputeButtonEnabled) y no hay un reporte abierto de este recojo (salvo que el propio tutor lo haya corregido)' },
         },
       },
       StudentStatusDetail: {
@@ -1163,6 +1164,7 @@ const openapi = {
           byMe: { type: 'boolean' },
           respondedAt: { type: 'string', format: 'date-time' },
           time: { type: 'string', example: '14:05' },
+          pausedUntil: { type: 'string', format: 'date-time', description: 'Hasta cuándo pausa los recordatorios: 30 minutos después de respondedAt' },
         },
       },
       UnauthorizedAttemptItem: {
@@ -1199,7 +1201,7 @@ const openapi = {
           },
           exitTime: nullableString({ example: '13:00', description: 'Solo para hoy' }),
           firstReminderTime: nullableString({ example: '14:00', description: 'Hora del primer recordatorio de hoy, si aplica' }),
-          onMyWay: { type: 'array', items: ref('OnMyWayAnswer'), description: 'Quiénes respondieron "Ya voy en camino" ese día' },
+          onMyWay: { type: 'array', items: ref('OnMyWayAnswer'), description: 'Quiénes respondieron "Ya voy en camino" ese día, cada uno con su última respuesta' },
           items: {
             type: 'array',
             items: {
@@ -1315,7 +1317,7 @@ const openapi = {
         properties: {
           pickupId: { type: 'string', format: 'uuid' },
           authorized: { type: 'boolean' },
-          alertId: { type: 'string', format: 'uuid', nullable: true, description: 'Alerta creada para el colegio (solo con authorized = false)' },
+          alertId: { type: 'string', format: 'uuid', nullable: true, description: 'Reporte de este tutor al colegio. Se conserva al corregirlo con authorized = true; null si nunca lo reportó' },
         },
       },
       PickupCodeRequest: {
@@ -1395,6 +1397,19 @@ const openapi = {
               pickedUpBy: { type: 'string' },
               occurredAt: { type: 'string', format: 'date-time' },
               photoUrl: nullableString({ description: 'URL temporal de la foto del recojo; null sin foto o si venció' }),
+            },
+          },
+          corrections: {
+            type: 'array',
+            description: 'GUARDIAN_DISPUTED: tutores que, después del reporte, indicaron que sí conocen a la persona. No cierran la alerta. [] si no hay',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string', example: 'Ana Quispe' },
+                answeredAt: { type: 'string', format: 'date-time' },
+                note: nullableString({ example: 'Es la nueva movilidad' }),
+                message: { type: 'string', example: 'Ana Quispe indicó después que sí conoce a la persona' },
+              },
             },
           },
         },
@@ -2241,11 +2256,10 @@ const openapi = {
           id: { type: 'string', format: 'uuid' },
           title: { type: 'string', example: 'Reunión de padres' },
           body: { type: 'string' },
-          school: { type: 'string', example: 'Colegio San José' },
-          classroom: ref('SchoolMessageClassroom'),
+          sentBy: nullableString({ example: 'Ana Quispe', description: 'Nombre de quien lo envió; null si su cuenta ya no existe' }),
+          audience: { type: 'string', example: 'Todo el colegio', description: '"Todo el colegio" o el nombre del aula' },
           sentAt: { type: 'string', format: 'date-time' },
-          read: { type: 'boolean' },
-          readAt: nullableString({ format: 'date-time' }),
+          readAt: nullableString({ format: 'date-time', description: 'Cuándo lo leyó este tutor; null si no lo ha leído' }),
         },
       },
       UserSummary: {
@@ -3928,7 +3942,9 @@ const openapi = {
       post: {
         tags: ['Guardian Portal'],
         summary: 'Iniciar sesión en el portal de padres',
-        description: 'Solo usuarios GUARDIAN. Los usuarios del panel reciben 403 (y los tutores reciben 403 en /api/auth/login).',
+        description:
+          'Solo usuarios GUARDIAN. Los usuarios del panel reciben 403 (y los tutores reciben 403 en /api/auth/login). ' +
+          'La sesión dura 30 días y se renueva con el uso: las rutas del portal vuelven a enviar la cookie con el nuevo vencimiento, como máximo una vez por minuto.',
         requestBody: { required: true, content: json('LoginRequest') },
         responses: {
           200: {
@@ -4141,7 +4157,8 @@ const openapi = {
         description:
           'Solo tutores del alumno. authorized = false crea una alerta GUARDIAN_DISPUTED para el colegio con el recojo y su foto ' +
           '(GET /api/alerts), si el colegio lo permite (disputeButtonEnabled). La respuesta se devuelve en `recognition` de /status, /status/detail ' +
-          'e /history, y queda también en el aviso de salida del tutor. Se puede cambiar mientras no haya un reporte abierto.',
+          'e /history, y queda también en el aviso de salida del tutor. ' +
+          'authorized = true se acepta aunque haya un reporte abierto, de este u otro tutor: la alerta sigue abierta y muestra la corrección (`corrections`).',
         security: guardianBearer,
         parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }, { name: 'pickupId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
         requestBody: { required: true, content: json('PickupRectifyRequest') },
@@ -4151,7 +4168,7 @@ const openapi = {
           401: unauthorized,
           403: errorResponse('El colegio no permite reportar recojos'),
           404: errorResponse('Alumno o recojo no encontrado, o el usuario no es su tutor'),
-          409: errorResponse('El recojo ya fue reportado y la alerta sigue pendiente'),
+          409: errorResponse('Con authorized = false: el recojo ya fue reportado y la alerta sigue pendiente'),
         },
       },
     },
@@ -4256,8 +4273,8 @@ const openapi = {
         tags: ['Guardian Portal'],
         summary: 'Responder "Ya voy en camino" al recordatorio de hoy',
         description:
-          'Sin cuerpo. Guarda quién respondió y a qué hora, y detiene los recordatorios de hoy de ese alumno para todos sus tutores. ' +
-          'Repetirlo devuelve la primera respuesta.',
+          'Sin cuerpo. Guarda quién respondió y a qué hora, y pausa 30 minutos los recordatorios de ese alumno para todos sus tutores. ' +
+          'Se puede repetir: cada respuesta empieza otra pausa.',
         security: guardianBearer,
         parameters: [{ name: 'studentId', in: 'path', required: true, schema: { type: 'string', format: 'uuid' } }],
         responses: {
@@ -5058,7 +5075,7 @@ const openapi = {
         responses: { 200: okId('Mensaje eliminado'), 401: unauthorized, 403: forbidden, 404: errorResponse('Mensaje no encontrado (o de otro colegio)') },
       },
     },
-    '/api/guardian-portal/school-messages': {
+    '/api/guardian-portal/messages': {
       get: {
         tags: ['Guardian Portal'],
         summary: 'Mensajes del colegio recibidos como tutor',
@@ -5072,10 +5089,11 @@ const openapi = {
         },
       },
     },
-    '/api/guardian-portal/school-messages/{id}/read': {
-      put: {
+    '/api/guardian-portal/messages/{id}/read': {
+      post: {
         tags: ['Guardian Portal'],
         summary: 'Marcar un mensaje del colegio como leído',
+        description: 'Solo para este tutor. Repetirlo no da error y conserva la primera fecha.',
         security: guardianBearer,
         parameters: [idParam],
         responses: { 200: ok('Mensaje', ref('ReceivedSchoolMessage')), 401: unauthorized, 404: errorResponse('Mensaje no encontrado') },

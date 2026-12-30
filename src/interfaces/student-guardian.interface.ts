@@ -1,4 +1,4 @@
-import type { AppStatus } from "../db/models/enums.ts";
+import type { AppStatus, CodeValidity } from "../db/models/enums.ts";
 
 // TUTOR = the student's primary guardian ("Authorization"."isPrimaryGuardian" = true);
 // AUTHORIZED = another adult authorized for the student (isPrimaryGuardian = false).
@@ -90,7 +90,8 @@ export interface GuardianProfile {
     documentTypeId: string;
     documentType: string | null;
     document: string;
-    school: { id: string; name: string; phone: string | null; address: string | null } | null;
+    // codeValidity: how long a pickup code created now would last.
+    school: { id: string; name: string; phone: string | null; address: string | null; codeValidity: CodeValidity } | null;
     receivesPhotos: boolean;
     imageUseAuthorized: boolean;
     biometricConsent: boolean;

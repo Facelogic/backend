@@ -21,7 +21,7 @@ import { parsePagination, toPaginated, type Paginated, type PaginationQuery } fr
 import { parseBoolean } from "../../utils/parse.util.ts";
 import { isUuid } from "../../utils/text.util.ts";
 import { photoUrls } from "../pickup/pickup.service.ts";
-import { DEFAULT_SETTINGS as REMINDER_DEFAULTS, ON_MY_WAY, totalReminders } from "../pickup-reminder/pickup-reminder.service.ts";
+import { DEFAULT_SETTINGS as REMINDER_DEFAULTS, ON_MY_WAY, onMyWayPauseEnd, totalReminders } from "../pickup-reminder/pickup-reminder.service.ts";
 import { findLink, findOwnGuardian, scheduleToday, studentData, validationOf } from "./guardian-portal-student.service.ts";
 
 // What the parents' app shows besides today's status:
@@ -166,11 +166,12 @@ async function relationshipsOf(studentId: string, guardianIds: string[]): Promis
     return new Map(authorizations.map((a) => [a.guardianId, a.relationship]));
 }
 
-// Reminders with their guardian -> who answered "Ya voy en camino", first answer first.
+// Reminders with their guardian -> who answered "Ya voy en camino", each with its latest answer, oldest first.
 async function onMyWayAnswers(reminders: NotificationInstance[], studentId: string, viewerId: string): Promise<OnMyWayAnswer[]> {
-    const answers = reminders
+    const answered = reminders
         .filter((n) => n.response === ON_MY_WAY && n.respondedAt)
         .sort((a, b) => a.respondedAt!.getTime() - b.respondedAt!.getTime());
+    const answers = answered.filter((n, i) => !answered.slice(i + 1).some((later) => later.guardianId === n.guardianId));
     const relationships = await relationshipsOf(studentId, answers.map((n) => n.guardianId));
     return answers.map((n) => ({
         guardianId: n.guardianId,
@@ -179,38 +180,30 @@ async function onMyWayAnswers(reminders: NotificationInstance[], studentId: stri
         byMe: n.guardianId === viewerId,
         respondedAt: n.respondedAt!.toISOString(),
         time: limaTime(n.respondedAt!),
+        pausedUntil: onMyWayPauseEnd(n.respondedAt!).toISOString(),
     }));
 }
 
 // POST /api/guardian-portal/students/:studentId/reminders/on-my-way. The guardian answers today's reminder: it is
-// saved in the latest one it received, no more reminders are sent today for the student, and the other guardians
-// (GET /reminders) and the school (GET /api/pickups/uncollected) see it. Idempotent: keeps the first answer.
+// saved in the latest one it received, the reminders of the student are paused (see onMyWayPauseEnd), and the other
+// guardians (GET /reminders) and the school (GET /api/pickups/uncollected) see it. It can be answered again: each
+// answer starts a new pause and, if no reminder came in between, replaces the previous one.
 export async function answerOnMyWay(studentId: string, user?: UserInstance): Promise<OnMyWayAnswer> {
     const { guardian, student } = await findLink(studentId, user, { tutorOnly: false });
     const dayStart = limaDayStart(limaIsoDate(new Date()))!;
 
-    const answer = await sequelize.transaction(async (transaction) => {
-        // Locked so two concurrent answers (double tap) keep only the first one.
-        const reminders = await Notification.findAll({
-            where: { studentId: student.id, guardianId: guardian.id, type: 'REMINDER', sentAt: { [Op.gte]: dayStart } },
-            order: [['sentAt', 'DESC'], ['id', 'ASC']],
-            transaction,
-            lock: transaction.LOCK.UPDATE,
-        });
-        const answered = reminders.find((n) => n.response === ON_MY_WAY);
-        if (answered) return answered;
-
-        const latest = reminders[0];
-        if (!latest) throw new HttpError(409, 'Hoy no has recibido recordatorios de recojo de este alumno');
-        const pickedUp = await Pickup.count({
-            where: { studentId: student.id, occurredAt: { [Op.gte]: dayStart }, status: { [Op.ne]: 'DENIED' } },
-            transaction,
-        });
-        if (pickedUp) throw new HttpError(409, 'El alumno ya fue recogido');
-
-        const now = new Date();
-        return latest.update({ response: ON_MY_WAY, respondedAt: now, openedAt: latest.openedAt ?? now }, { transaction });
+    const answer = await Notification.findOne({
+        where: { studentId: student.id, guardianId: guardian.id, type: 'REMINDER', sentAt: { [Op.gte]: dayStart } },
+        order: [['sentAt', 'DESC'], ['id', 'ASC']],
     });
+    if (!answer) throw new HttpError(409, 'Hoy no has recibido recordatorios de recojo de este alumno');
+    const pickedUp = await Pickup.count({
+        where: { studentId: student.id, occurredAt: { [Op.gte]: dayStart }, status: { [Op.ne]: 'DENIED' } },
+    });
+    if (pickedUp) throw new HttpError(409, 'El alumno ya fue recogido');
+
+    const now = new Date();
+    await answer.update({ response: ON_MY_WAY, respondedAt: now, openedAt: answer.openedAt ?? now });
     answer.guardian = guardian;
     return (await onMyWayAnswers([answer], student.id, guardian.id))[0]!;
 }

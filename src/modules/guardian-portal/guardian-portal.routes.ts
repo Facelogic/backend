@@ -42,8 +42,8 @@ router.put('/notifications/read-all', authenticateGuardian, appController.markAl
 router.put('/notifications/:id/read', authenticateGuardian, appController.markMessageRead);
 
 // Messages written by the school (POST /api/school-messages) that the guardian received as a tutor.
-router.get('/school-messages', authenticateGuardian, schoolMessageController.listReceived);
-router.put('/school-messages/:id/read', authenticateGuardian, schoolMessageController.markRead);
+router.get('/messages', authenticateGuardian, schoolMessageController.listReceived);
+router.post('/messages/:id/read', authenticateGuardian, schoolMessageController.markRead);
 
 // The guardian's children and, for those it is tutor of, the adults who can pick them up.
 router.get('/students', authenticateGuardian, controller.listStudents);

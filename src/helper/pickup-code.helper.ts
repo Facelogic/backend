@@ -10,6 +10,7 @@ import { hashToken } from './auth.helper.ts';
 // Temporary pickup code: created by a guardian from the parents' web when none of the authorized adults can pick the
 // student up, for one specific person (name + document). It lasts what the school configures (see pickupCodeExpiry)
 // and works once: the pickup registered with it (POST /api/pickups, method CODE) marks it USED. Only its SHA-256 ("fingerprint") is stored.
+export const DEFAULT_CODE_VALIDITY: CodeValidity = 'UNTIL_18H';
 const FOUR_HOURS_MS = 4 * 3_600_000;
 
 // When a code created at `now` expires, by "SchoolSettings"."codeValidity":

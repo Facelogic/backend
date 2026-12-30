@@ -15,7 +15,7 @@ Cuando cierra la ventana de recojo de un horario (`endTime + pickupTime`, ver [h
 1. Un **primer recordatorio** `reminderMinutes` minutos después de cerrar la ventana.
 2. Mientras el alumno siga sin recogerse, **un recordatorio más cada `reminderIntervalMin` minutos**, hasta `reminderRepeats` repeticiones.
 
-Todo esto solo si el colegio tiene `reminderEnabled = true`. En cuanto se registra el recojo del alumno, no se le envían más recordatorios.
+Todo esto solo si el colegio tiene `reminderEnabled = true`. En cuanto se registra el recojo del alumno, no se le envían más recordatorios. Si un tutor responde "Ya voy en camino", se pausan 30 minutos.
 
 ---
 
@@ -45,10 +45,22 @@ Ejemplo: horario con `endTime = 13:00` y la configuración por defecto (`pickupT
 | 14:30 | **Recordatorio 2/3**, si el alumno sigue sin recogerse. |
 | 15:00 | **Recordatorio 3/3**, si sigue sin recogerse. Último del día. |
 
+Si un tutor responde "Ya voy en camino" a las 14:05:
+
+| Hora | Qué pasa |
+|---|---|
+| 14:30 | No se envía: sigue la pausa. |
+| 14:35 | Termina la pausa. **Recordatorio 2/3**, si el alumno sigue sin recogerse. |
+| 15:05 | **Recordatorio 3/3**, si sigue sin recogerse. Último del día. |
+
+La pausa cuenta desde la última respuesta de cualquier tutor: cada una empieza otra de 30 minutos. No cambia el máximo del
+día ni el intervalo.
+
 Fórmulas (minutos del día, hora de Lima):
 
 - Primer recordatorio: `endTime + pickupTime + reminderMinutes`
-- Recordatorio *n* (n ≥ 2): `reminderIntervalMin` minutos después de enviado el recordatorio *n − 1*
+- Recordatorio *n* (n ≥ 2): `reminderIntervalMin` minutos después de enviado el recordatorio *n − 1*, y al menos 30 minutos
+  después del último "Ya voy en camino"
 - Máximo por alumno y día: `1 + reminderRepeats`
 
 Los recordatorios solo se envían dentro del mismo día (Lima). Si el primero caería después de medianoche, no se envía.
@@ -63,7 +75,7 @@ Un alumno recibe un recordatorio cuando se cumple todo lo siguiente:
 - Su aula está vinculada (`ClassroomSchedule`) a un **horario activo** (`Schedule.status = 1`) que **aplica hoy**: hoy es uno de sus `days` y, si es temporal, está dentro de `startDate`–`endDate`.
 - **Entró hoy**: tiene una entrada (`Arrival`) de hoy, igual que en `GET /api/pickups/uncollected`. Un alumno que faltó, o cualquiera en un feriado, no recibe avisos.
 - **No tiene recojo registrado hoy**: no hay `Pickup` con `occurredAt` de hoy y estado `AUTHORIZED` o `MANUAL`. Un recojo `DENIED` **no** cuenta como recogido.
-- **Ningún tutor respondió hoy "Ya voy en camino"** (`Notification.response = 'ON_MY_WAY'` en un `REMINDER` de hoy).
+- **No está en pausa**: ningún tutor respondió "Ya voy en camino" en los últimos 30 minutos (`Notification.response = 'ON_MY_WAY'` en un `REMINDER` de hoy).
 - Ya le toca el siguiente recordatorio (§3) y no ha llegado al máximo.
 
 **Varios horarios el mismo día:** si el aula del alumno tiene más de un horario que aplica hoy, se usa el que **termina más tarde**.
@@ -137,7 +149,7 @@ El intervalo de `server.ts` solo corre con un servidor que se mantiene encendido
 
 1. ✅ Variables en Vercel (Production), creadas el 30/12/2026: `CRON_SECRET`, `WEB_PUSH_PUBLIC_KEY`, `WEB_PUSH_PRIVATE_KEY` y `WEB_PUSH_SUBJECT`.
    Las claves `WEB_PUSH_*` no se deben cambiar: las familias tendrían que volver a activar las notificaciones.
-2. **Pendiente:** desplegar a producción y revisar las ejecuciones en Vercel → Schedules.
+2. ✅ Desplegado el 30/12/2026: la tarea corre cada minuto y responde 200. Las ejecuciones se ven en Vercel → Schedules.
 
 ---
 
@@ -147,7 +159,7 @@ El intervalo de `server.ts` solo corre con un servidor que se mantiene encendido
 |---|---|
 | `reminderEnabled = false` | No se envía ningún recordatorio en ese colegio. |
 | Alumno recogido a las 14:10 (tras el recordatorio 1) | Recibió el 1/3; no recibe más. |
-| Un tutor responde "Ya voy en camino" a las 14:05 | No se envían más recordatorios ese día a nadie, aunque luego no llegue. |
+| Un tutor responde "Ya voy en camino" a las 14:05 | Nadie recibe recordatorios hasta las 14:35; si el alumno sigue en el colegio, se reanudan. |
 | Alumno sin entrada registrada hoy (faltó, feriado) | No recibe recordatorios. |
 | Recojo `DENIED` a las 13:20 | Sigue contando como no recogido; recibe los recordatorios. |
 | `reminderRepeats = 0` | Solo se envía el primer recordatorio (1/1). |

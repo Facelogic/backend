@@ -28,8 +28,8 @@ export interface PickupRecognition {
     answeredAt: string | null;
     // Report sent to the school when disputed.
     alert: { id: string; status: 'OPEN' | 'RESOLVED'; resolvedAt: string | null; schoolNote: string | null } | null;
-    canAnswer: boolean; // it is a tutor of the student and no report of it is open
-    canDispute: boolean; // canAnswer and the school has disputeButtonEnabled
+    canAnswer: boolean; // it is a tutor of the student
+    canDispute: boolean; // canAnswer, the school has disputeButtonEnabled and the pickup has no open report (except one this guardian corrected)
 }
 
 // Response of GET /api/guardian-portal/students/:studentId/status.
@@ -169,7 +169,7 @@ export interface HistoryDay {
     pickups: PickupHistoryItem[]; // newest first
 }
 
-// A guardian that answered "Ya voy en camino" to a reminder (POST and GET .../reminders).
+// A guardian that answered "Ya voy en camino" to a reminder (POST and GET .../reminders): its latest answer of the day.
 export interface OnMyWayAnswer {
     guardianId: string;
     name: string;
@@ -177,6 +177,7 @@ export interface OnMyWayAnswer {
     byMe: boolean;
     respondedAt: string;
     time: string; // HH:mm (Lima)
+    pausedUntil: string; // no reminders are sent until then
 }
 
 // Item of GET /api/guardian-portal/students/:studentId/unauthorized-attempts: a pickup the school DENIED.

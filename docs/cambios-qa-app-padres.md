@@ -2,12 +2,13 @@
 
 | # | Tema | Estado |
 |---|---|---|
-| 1 | "Olvidé mi contraseña" responde 500 | Código corregido y variable configurada; **falta desplegar** |
+| 1 | "Olvidé mi contraseña" responde 500 | Corregido y desplegado; falta probarlo con una cuenta real |
 | 2 | Entradas en el historial | Rutas nuevas `GET .../history/days` y `POST /api/arrivals/station`; **falta que la estación la use** |
 | 3 | "Ya voy en camino" | Ruta nueva `POST .../reminders/on-my-way` |
-| 4 | Mensajes del colegio | Creados: rutas `/school-messages` |
+| 4 | Mensajes del colegio | Creados: rutas `/messages` |
 
 Solo el punto 4 tiene migración. El detalle de cada ruta está en [portal-padres.md](portal-padres.md).
+Las respuestas al documento del 28/12/2026 están en [cambios-app-padres-diciembre.md](cambios-app-padres-diciembre.md).
 
 ## 1. `POST /guardian-portal/password/forgot`
 
@@ -53,12 +54,11 @@ Con la misma sesión que `POST /api/pickups/station`.
 
 ## 3. `POST /guardian-portal/students/:studentId/reminders/on-my-way`
 
-- Guarda quién respondió y a qué hora, y detiene los recordatorios de ese día para todos los tutores.
+- Guarda quién respondió y a qué hora, y pausa 30 minutos los recordatorios para todos los tutores (al principio los detenía todo el día).
 - `GET .../reminders` trae `onMyWay`, y el colegio lo ve en las notas de `GET /api/pickups/uncollected`.
 - Solo puede responder quien recibió un recordatorio ese día; los demás reciben 409.
 
-> **Actualización (30/12/2026):** las claves `WEB_PUSH_*` ya están en Vercel y la tarea que envía los recordatorios está en
-> `vercel.json`. Las dos cosas se aplican en el próximo despliegue. Los recordatorios exigen ahora que el alumno tenga una
+> **Actualización (30/12/2026):** las claves `WEB_PUSH_*` y la tarea que envía los recordatorios ya están en producción. Los recordatorios exigen ahora que el alumno tenga una
 > entrada de hoy (ver [recordatorios-recojo.md](recordatorios-recojo.md) §7).
 
 ## 4. Mensajes del colegio
@@ -66,5 +66,4 @@ Con la misma sesión que `POST /api/pickups/station`.
 Escribe solo el administrador del colegio, a todo el colegio o a un aula, y los reciben solo los tutores. No hay
 respuestas, adjuntos ni edición; el colegio puede eliminar un mensaje y deja de verse en la app.
 
-La app usa `GET /guardian-portal/school-messages` y `PUT /guardian-portal/school-messages/:id/read`, una propuesta por
-confirmar (ver [portal-padres.md](portal-padres.md) §9). Requieren la migración `20261230000000-create-school-message`.
+La app usa `GET /guardian-portal/messages` y `POST /guardian-portal/messages/:id/read` (ver [portal-padres.md](portal-padres.md) §9). Requieren la migración `20261230000000-create-school-message`.

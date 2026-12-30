@@ -17,6 +17,8 @@ export interface AlertItem {
         occurredAt: string;
         photoUrl: string | null; // temporary URL of the pickup photo; null without photo or once expired
     } | null;
+    // GUARDIAN_DISPUTED: tutors who said, after the report, that they do know the person. The alert stays open.
+    corrections: { name: string; answeredAt: string; note: string | null; message: string }[];
 }
 
 // Query string of GET /api/alerts.

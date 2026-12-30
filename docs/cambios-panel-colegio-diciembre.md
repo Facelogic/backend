@@ -9,7 +9,7 @@ Respuesta al documento "Respuestas al backend: panel del colegio" del 28/12/2026
 | 3 | Vigencia del código de recojo | Corregido | 422 nuevo |
 | 4 | Tiempo de recojo | Agregado | Campo nuevo |
 | 5 | "DNI" en Validación | Corregido | Solo el texto |
-| 6 | Recordatorios de recojo | Corregido; **falta desplegar** | No |
+| 6 | Recordatorios de recojo | Corregido y desplegado | No |
 | 7 | Fecha de registro | Corregido | No |
 
 **Antes de desplegar:** aplicar la migración `20261230000000-create-school-message` (o su SQL en `src/db/sql/dev/`).
@@ -36,8 +36,7 @@ Con la forma propuesta: `detail`, `summary` e `indicators`, y los mismos roles y
 - Todos los tutores lo ven en la app. La notificación al celular solo llega a quienes tienen `receivesNotifications`.
 - Si se elimina un aula, se eliminan también sus mensajes.
 
-La app los lee con `GET /api/guardian-portal/school-messages` y `PUT .../:id/read` (ver [portal-padres.md](portal-padres.md) §9).
-Estas dos rutas son una **propuesta** por confirmar con la app de padres.
+La app los lee con `GET /api/guardian-portal/messages` y `POST .../:id/read` (ver [portal-padres.md](portal-padres.md) §9).
 
 ## 3. Vigencia del código de recojo
 
@@ -62,8 +61,24 @@ Cambiado en la vista previa de recojos y en su Excel.
 
 - Solo se avisa por alumnos con entrada de hoy, igual que en `/pickups/uncollected`.
 - La tarea (`vercel.json`) llama a una ruta protegida cada minuto, de 06:00 a 23:59.
-- `CRON_SECRET` y las claves `WEB_PUSH_*` ya están en Vercel (Production); se aplican en el próximo despliegue. Detalle: [recordatorios-recojo.md](recordatorios-recojo.md) §7.
+- `CRON_SECRET` y las claves `WEB_PUSH_*` ya están en Vercel (Production); la tarea ya corre en producción (30/12/2026). Detalle: [recordatorios-recojo.md](recordatorios-recojo.md) §7.
+
+**"Ya voy en camino"** pausa los recordatorios 30 minutos; ya no los detiene todo el día. En las notas de
+`/pickups/uncollected`, si un tutor responde dos veces al mismo recordatorio, solo se ve la última hora.
 
 ## 7. Fecha de registro
 
 Todos los `createdDate` y las fechas de las exportaciones usan la hora de Lima. Se eliminó `formattedDate`.
+
+## 8. Alertas: el tutor corrige su reporte (nuevo, pedido por la app de padres)
+
+Cada alerta de `GET /api/alerts` trae ahora `corrections`: los tutores que, **después** del reporte, indicaron que sí conocen a
+la persona. La alerta sigue abierta hasta que el colegio la cierre. **El panel debe mostrarlo.**
+
+```json
+"corrections": [
+  { "name": "Ana Quispe", "answeredAt": "2026-12-30T19:10:00.000Z", "note": null, "message": "Ana Quispe indicó después que sí conoce a la persona" }
+]
+```
+
+Es `[]` si no hay ninguna y en los demás tipos de alerta.

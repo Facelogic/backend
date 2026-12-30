@@ -12,12 +12,14 @@ import {
     PasswordReset,
     Role,
     School,
+    SchoolSettings,
     sequelize,
     Session,
     Student,
     User,
 } from "../../db/models/index.ts";
 import { generateToken, hashToken, normalizeEmail } from "../../helper/auth.helper.ts";
+import { DEFAULT_CODE_VALIDITY } from "../../helper/pickup-code.helper.ts";
 import { sendPasswordResetEmail } from "../../services/mail/index.ts";
 import {
     GUARDIAN_ROLE_CODE,
@@ -159,7 +161,12 @@ async function findOwnGuardian(user?: UserInstance): Promise<GuardianInstance> {
     const guardian = await Guardian.findOne({
         where: { userId: user.id },
         include: [
-            { model: School, as: 'school', attributes: ['id', 'name', 'phone', 'address'] },
+            {
+                model: School,
+                as: 'school',
+                attributes: ['id', 'name', 'phone', 'address'],
+                include: [{ model: SchoolSettings, as: 'settings', attributes: ['schoolId', 'codeValidity'] }],
+            },
             { model: DocumentType, as: 'documentType', attributes: ['name'] },
             { model: FaceEnrollment, as: 'faceEnrollment', attributes: ['id'] },
         ],
@@ -179,7 +186,13 @@ function toProfile(guardian: GuardianInstance): GuardianProfile {
         documentType: guardian.documentType?.name ?? null,
         document: guardian.document,
         school: guardian.school
-            ? { id: guardian.school.id, name: guardian.school.name, phone: guardian.school.phone, address: guardian.school.address }
+            ? {
+                id: guardian.school.id,
+                name: guardian.school.name,
+                phone: guardian.school.phone,
+                address: guardian.school.address,
+                codeValidity: guardian.school.settings?.codeValidity ?? DEFAULT_CODE_VALIDITY,
+            }
             : null,
         receivesPhotos: guardian.receivesPhotos,
         imageUseAuthorized: guardian.imageUseAuthorized,

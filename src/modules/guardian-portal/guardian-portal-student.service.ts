@@ -1,4 +1,4 @@
-import { Op } from "sequelize";
+import { Op, type Transaction } from "sequelize";
 import {
     Alert,
     Arrival,
@@ -20,10 +20,12 @@ import {
 } from "../../db/models/index.ts";
 import { CodeStatus, type ValidationMethod } from "../../db/models/enums.ts";
 import { checkGuardianDocument, normalizeDocument, parseRequiredText } from "../../helper/guardian.helper.ts";
-import { insertPickupCode, pickupCodeExpiry } from "../../helper/pickup-code.helper.ts";
+import { DEFAULT_CODE_VALIDITY, insertPickupCode, pickupCodeExpiry } from "../../helper/pickup-code.helper.ts";
+import type { AlertInstance } from "../../interfaces/models/alert.interface.ts";
 import type { AuthorizationInstance } from "../../interfaces/models/authorization.interface.ts";
 import type { GuardianInstance } from "../../interfaces/models/guardian.interface.ts";
 import type { PickupCodeInstance } from "../../interfaces/models/pickup-code.interface.ts";
+import type { PickupReviewInstance } from "../../interfaces/models/pickup-review.interface.ts";
 import type { PickupInstance } from "../../interfaces/models/pickup.interface.ts";
 import type { StudentInstance } from "../../interfaces/models/student.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
@@ -160,17 +162,30 @@ export async function visiblePhotoUrl(pickup: PickupInstance, viewer: GuardianIn
     return (await photoUrls([pickup])).get(pickup.id) ?? null;
 }
 
-// The logged-in guardian's answer to "¿lo reconoces?" about a pickup. canAnswer: it is the student's tutor and it
-// can still answer (a dispute only if the school has disputeButtonEnabled; not again while its report is open).
+// The report of a pickup the school hasn't resolved yet, if any.
+const openDispute = (pickupId: string, transaction?: Transaction) => Alert.findOne({
+    where: { pickupId, type: 'GUARDIAN_DISPUTED', resolvedAt: null },
+    attributes: ['id'],
+    ...(transaction && { transaction, lock: transaction.LOCK.UPDATE }),
+});
+
+// Whether the guardian reported the pickup and then corrected it while its report is still open: only it can dispute
+// the pickup again, and that same report is kept.
+const correctedDispute = (open: AlertInstance | null, review: PickupReviewInstance | null) =>
+    Boolean(open && review?.authorized && review.alertId === open.id);
+
+// The logged-in guardian's answer to "¿lo reconoces?" about a pickup. canAnswer: it is the student's tutor (it can
+// recognize the person at any time). canDispute: also, the school has disputeButtonEnabled and there is no open report.
 async function recognitionOf(pickup: PickupInstance, guardian: GuardianInstance, isTutor: boolean): Promise<PickupRecognition> {
-    const [review, settings] = await Promise.all([
+    const [review, settings, open] = await Promise.all([
         PickupReview.findOne({
             where: { pickupId: pickup.id, guardianId: guardian.id },
             include: [{ model: Alert, as: 'alert', attributes: ['id', 'resolvedAt', 'note'] }],
         }),
         SchoolSettings.findByPk(pickup.schoolId, { attributes: ['disputeButtonEnabled'] }),
+        openDispute(pickup.id),
     ]);
-    const disputeOpen = Boolean(review && !review.authorized && review.alert && !review.alert.resolvedAt);
+    const canAnswer = isTutor && pickup.status !== 'DENIED';
     return {
         answer: review ? (review.authorized ? 'CONFIRMED' : 'DISPUTED') : null,
         recognized: review ? review.authorized : null,
@@ -182,8 +197,8 @@ async function recognitionOf(pickup: PickupInstance, guardian: GuardianInstance,
             resolvedAt: review.alert.resolvedAt ? review.alert.resolvedAt.toISOString() : null,
             schoolNote: review.alert.note,
         } : null,
-        canAnswer: isTutor && pickup.status !== 'DENIED' && !disputeOpen,
-        canDispute: isTutor && pickup.status !== 'DENIED' && !disputeOpen && (settings?.disputeButtonEnabled ?? true),
+        canAnswer,
+        canDispute: canAnswer && (settings?.disputeButtonEnabled ?? true) && (!open || correctedDispute(open, review)),
     };
 }
 
@@ -289,8 +304,9 @@ export async function getStatusDetail(studentId: string, user?: UserInstance): P
 // POST /api/guardian-portal/students/:studentId/pickups/:pickupId/rectify (tutor only): the answer to "¿lo reconoces?".
 // authorized = true confirms who picked the student up; false disputes it: a GUARDIAN_DISPUTED alert is raised for the
 // school, linked to the pickup (and so to its photo). The answer is saved in "PickupReview" (one per guardian and
-// pickup, returned by /status and /status/detail; it can be changed while no report of it is open) and in the
-// guardian's EXIT notice of that pickup, if any.
+// pickup, returned by /status and /status/detail) and in the guardian's EXIT notice of that pickup, if any.
+// Any tutor can answer true while a report is open: the alert stays open, since only the school closes it, and shows
+// the correction (see alert.service). The guardian that reported keeps its alertId.
 export async function rectifyPickup(studentId: string, pickupId: string, input: PickupRectifyInput, user?: UserInstance) {
     const { guardian, student } = await findLink(studentId, user, { tutorOnly: true });
     if (input.authorized === undefined) throw new HttpError(400, 'authorized es obligatorio');
@@ -307,16 +323,12 @@ export async function rectifyPickup(studentId: string, pickupId: string, input: 
 
     const respondedAt = new Date();
     const alertId = await sequelize.transaction(async (transaction) => {
-        const open = await Alert.findOne({
-            where: { pickupId: pickup.id, type: 'GUARDIAN_DISPUTED', resolvedAt: null },
-            attributes: ['id'],
-            transaction,
-            lock: transaction.LOCK.UPDATE,
-        });
-        if (open) throw new HttpError(409, 'Ya se reportó este recojo al colegio');
+        const open = await openDispute(pickup.id, transaction);
+        const previous = await PickupReview.findOne({ where: { pickupId: pickup.id, guardianId: guardian.id }, transaction });
+        if (!authorized && open && !correctedDispute(open, previous)) throw new HttpError(409, 'Ya se reportó este recojo al colegio');
 
-        let alertId: string | null = null;
-        if (!authorized) {
+        let alertId = previous?.alertId ?? null;
+        if (!authorized && !open) {
             const detail = `${guardian.name} reporta que ${pickup.pickedUpBy} no está autorizado a recoger a ` +
                 `${student.firstName} ${student.lastName} (recojo ${pickup.code})${note ? `: ${note}` : ''}`;
             const alert = await Alert.create({
@@ -334,7 +346,10 @@ export async function rectifyPickup(studentId: string, pickupId: string, input: 
             defaults: { pickupId: pickup.id, guardianId: guardian.id, authorized, note, alertId },
             transaction,
         });
-        await review.update({ authorized, note, alertId }, { transaction });
+        review.set({ authorized, note, alertId });
+        // Saved even if the answer is the same: updatedAt tells the school when it was given.
+        review.changed('updatedAt', true);
+        await review.save({ transaction });
         // Answering also means the notice was read.
         await Notification.update(
             { openedAt: respondedAt },
@@ -363,7 +378,7 @@ export async function createPickupCode(studentId: string, input: PickupCodeReque
         throw new HttpError(403, 'Solo los tutores pueden generar códigos de recojo');
     }
     const now = new Date();
-    const expiresAt = pickupCodeExpiry(settings?.codeValidity ?? 'UNTIL_18H', now);
+    const expiresAt = pickupCodeExpiry(settings?.codeValidity ?? DEFAULT_CODE_VALIDITY, now);
 
     const recipientName = parseRequiredText('recipientName', input.recipientName, 120);
     const recipientDocumentTypeId = String(input.recipientDocumentTypeId ?? '').trim();

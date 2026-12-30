@@ -60,6 +60,8 @@ export default {
     invitationMaxAttempts: Number(env.GUARDIAN_INVITATION_MAX_ATTEMPTS) || 5,
     // Own cookie, so a parent session never replaces (or is taken for) a panel session in the same browser.
     cookieName: env.GUARDIAN_AUTH_COOKIE_NAME || 'guardian_session',
+    // A parent session lasts this long since it was last used (it is renewed with use).
+    sessionTtlDays: Number(env.GUARDIAN_SESSION_TTL_DAYS) || 30,
     // Password recovery link (<GUARDIAN_PORTAL_URL>/recuperar#token=...).
     passwordResetTtlMinutes: Number(env.GUARDIAN_PASSWORD_RESET_TTL_MINUTES) || 60,
   },

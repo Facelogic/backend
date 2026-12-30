@@ -13,8 +13,8 @@ import { appliesOn, DEFAULT_PICKUP_TIME, toMinutes } from "../schedule/schedule.
 // of each student of its classrooms that arrived and wasn't picked up yet that day are reminded:
 //   - the first reminder reminderMinutes after the window closes;
 //   - then one every reminderIntervalMin, up to reminderRepeats more (1 + reminderRepeats reminders in all);
-//   - only while the school has reminderEnabled, and they stop as soon as the student is picked up
-//     or a guardian answers "Ya voy en camino" that day (ON_MY_WAY).
+//   - only while the school has reminderEnabled, and they stop as soon as the student is picked up;
+//   - each time a guardian answers "Ya voy en camino" (ON_MY_WAY) they are paused ON_MY_WAY_PAUSE_MIN minutes.
 // Each reminder sent is stored as a "Notification" (type REMINDER, attemptNumber 1, 2, ...), which is what the next
 // runs count, so a restart doesn't send them again. They are sent by Web Push once the transaction commits; the
 // result is saved in the same row (delivered / channel / undeliveredReason).
@@ -31,6 +31,10 @@ export type ReminderSettings = typeof DEFAULT_SETTINGS;
 
 // "Notification"."response" of a REMINDER whose guardian answered "Ya voy en camino".
 export const ON_MY_WAY = 'ON_MY_WAY';
+const ON_MY_WAY_PAUSE_MIN = 30;
+
+// Until when an answer given at `respondedAt` pauses the reminders of the student.
+export const onMyWayPauseEnd = (respondedAt: Date) => new Date(respondedAt.getTime() + ON_MY_WAY_PAUSE_MIN * MINUTE_MS);
 
 // Key of the transaction-level advisory lock that keeps two instances from sending the same reminder.
 const LOCK_KEY = 726_310_001;
@@ -44,6 +48,8 @@ interface PendingStudent {
     // Reminders sent today and when the last one was sent.
     sent: number;
     lastSentAt: Date | null;
+    // Latest "Ya voy en camino" of today, by any guardian.
+    lastAnswerAt: Date | null;
 }
 
 interface Reminder {
@@ -64,10 +70,11 @@ const INTERVAL_TOLERANCE_MS = 5 * 1000;
 export const totalReminders = (settings: ReminderSettings) => 1 + Math.max(0, settings.reminderRepeats);
 
 // Whether the student is owed a reminder at `now` (`minute`: its minute of the day in Lima): the first one once
-// firstReminderAt is reached; each repeat reminderIntervalMin after the previous one, up to totalReminders.
+// firstReminderAt is reached; each repeat reminderIntervalMin after the previous one, up to totalReminders. None while paused by an answer.
 function isDue(student: PendingStudent, schedule: ScheduleInstance, settings: ReminderSettings, now: Date, minute: number): boolean {
     if (minute < firstReminderAt(schedule, settings) || student.sent >= totalReminders(settings)) return false;
     if (!student.sent || !student.lastSentAt) return true;
+    if (student.lastAnswerAt && now.getTime() < onMyWayPauseEnd(new Date(student.lastAnswerAt)).getTime() - INTERVAL_TOLERANCE_MS) return false;
     const interval = Math.max(1, settings.reminderIntervalMin) * MINUTE_MS;
     return now.getTime() - new Date(student.lastSentAt).getTime() >= interval - INTERVAL_TOLERANCE_MS;
 }
@@ -130,7 +137,7 @@ export async function sendDueReminders(now = new Date()): Promise<number> {
 
 // The students that are owed a reminder now: in an enabled classroom linked to an active schedule that applies
 // today, that arrived today ("Arrival", same rule as listUncollected: absent students and holidays get none), not picked
-// up today (a DENIED pickup doesn't count), with no guardian on the way and due a reminder by now (see isDue).
+// up today (a DENIED pickup doesn't count) and due a reminder by now (see isDue).
 // A student with several schedules today follows the one that ends last.
 export async function findDueReminders(now: Date, transaction: Transaction): Promise<Reminder[]> {
     const today = limaIsoDate(now);
@@ -149,20 +156,18 @@ export async function findDueReminders(now: Date, transaction: Transaction): Pro
 
     const rows = await sequelize.query<PendingStudent>(
         `SELECT st."id" AS "studentId", st."schoolId", st."firstName", st."lastName", cs."scheduleId",
-                COALESCE(r."sent", 0) AS "sent", r."lastSentAt"
+                COALESCE(r."sent", 0) AS "sent", r."lastSentAt", r."lastAnswerAt"
            FROM "ClassroomSchedule" cs
            JOIN "Classroom" c ON c."id" = cs."classroomId" AND c."status" = 1
            JOIN "Student" st ON st."classroomId" = c."id" AND st."schoolId" = cs."schoolId" AND st."active"
-          LEFT JOIN LATERAL (SELECT MAX(n."attemptNumber")::int AS "sent", MAX(n."sentAt") AS "lastSentAt"
+          LEFT JOIN LATERAL (SELECT MAX(n."attemptNumber")::int AS "sent", MAX(n."sentAt") AS "lastSentAt",
+                                    MAX(n."respondedAt") FILTER (WHERE n."response" = :onMyWay) AS "lastAnswerAt"
                                FROM "Notification" n
                               WHERE n."studentId" = st."id" AND n."type" = 'REMINDER' AND n."sentAt" >= :dayStart) r ON true
           WHERE cs."scheduleId" IN (:scheduleIds)
             AND EXISTS (SELECT 1 FROM "Arrival" a WHERE a."studentId" = st."id" AND a."occurredAt" >= :dayStart)
             AND NOT EXISTS (SELECT 1 FROM "Pickup" p
-                             WHERE p."studentId" = st."id" AND p."occurredAt" >= :dayStart AND p."status" <> 'DENIED')
-            AND NOT EXISTS (SELECT 1 FROM "Notification" n
-                             WHERE n."studentId" = st."id" AND n."type" = 'REMINDER' AND n."sentAt" >= :dayStart
-                               AND n."response" = :onMyWay)`,
+                             WHERE p."studentId" = st."id" AND p."occurredAt" >= :dayStart AND p."status" <> 'DENIED')`,
         { replacements: { scheduleIds: [...scheduleById.keys()], dayStart, onMyWay: ON_MY_WAY }, type: QueryTypes.SELECT, transaction },
     );
 

@@ -93,12 +93,16 @@ Después, el padre inicia sesión con el **correo** que se le mostró y su contr
 | POST | `/login` | `{ "email", "password" }`. Crea la cookie httpOnly `guardian_session`. |
 | POST | `/logout` | Cierra la sesión y borra la cookie. |
 
+La sesión dura **30 días** (`GUARDIAN_SESSION_TTL_DAYS`) y **se renueva con el uso**: al usar cualquier ruta del portal
+vuelve a tener 30 días, y la respuesta trae la cookie con el nuevo vencimiento (como máximo una vez por minuto). Solo
+vence si el padre no abre la app en 30 días. La sesión del panel no cambia (`SESSION_TTL_HOURS`, sin renovación).
+
 ```json
 // POST /login → 200
 {
   "status": true,
   "data": {
-    "expiresAt": "2026-12-12T03:00:00.000Z",
+    "expiresAt": "2027-01-10T15:00:00.000Z",
     "user": { "id": "…", "email": "maria.torres@correo.com", "name": "María Torres Díaz", "roleId": "…", "role": "GUARDIAN", "schoolId": "…", "school": { "id": "…", "name": "Colegio San Martín", "slug": "san-martin" }, "status": 1, "lastLoginAt": null }
   }
 }
@@ -157,7 +161,7 @@ Separación del panel del colegio:
     "documentTypeId": "…",
     "documentType": "DNI",
     "document": "45678912",
-    "school": { "id": "…", "name": "Colegio San Martín", "phone": "014567890", "address": "Av. Los Olivos 123" },
+    "school": { "id": "…", "name": "Colegio San Martín", "phone": "014567890", "address": "Av. Los Olivos 123", "codeValidity": "UNTIL_18H" },
     "receivesPhotos": true,
     "imageUseAuthorized": false,
     "biometricConsent": true,
@@ -169,7 +173,7 @@ Separación del panel del colegio:
 ```
 
 `school.phone` es el teléfono del colegio, para que el padre pueda llamar (por ejemplo, si olvidó su contraseña o hay
-un problema con un recojo).
+un problema con un recojo). `school.codeValidity` es la vigencia de los códigos de recojo (§7): `UNTIL_18H` o `FOUR_HOURS`.
 
 ### `PUT /me`
 
@@ -350,8 +354,8 @@ Para cualquier tutor o adulto autorizado con vínculo vigente.
 |---|---|
 | `answer` | `CONFIRMED` (lo reconoce), `DISPUTED` (no lo reconoce) o `null` (aún no responde). `recognized` es lo mismo como booleano. |
 | `alert` | Reporte que se creó para el colegio al responder que no: `status` `OPEN` / `RESOLVED`, y la nota del colegio al resolverlo. |
-| `canAnswer` | Es tutor del alumno y no hay un reporte abierto de ese recojo. Los adultos autorizados no responden. |
-| `canDispute` | `canAnswer` y el colegio permite reportar (`disputeButtonEnabled`). Si es `false`, la app solo debe ofrecer "Sí". |
+| `canAnswer` | Es tutor del alumno. Los adultos autorizados no responden. |
+| `canDispute` | `canAnswer`, el colegio permite reportar (`disputeButtonEnabled`) y no hay un reporte abierto de ese recojo, salvo que el propio tutor lo haya corregido. Si es `false`, la app solo debe ofrecer "Sí". |
 
 `pickup.photoUrl` es una URL temporal y sigue las mismas reglas que los avisos de salida: es `null` si no hay foto, si
 venció, si el colegio no muestra fotos (`notificationShowsPhoto`) o si quien recogió es un tutor que no dio
@@ -406,8 +410,12 @@ Solo tutores. El tutor confirma si quien recogió al alumno estaba autorizado.
 - `authorized: false` crea una alerta `GUARDIAN_DISPUTED` para el colegio, vinculada al recojo. El colegio la ve con la
   foto en `GET /api/alerts` y la cierra con `PUT /api/alerts/:id/resolve`. Solo si el colegio tiene
   `disputeButtonEnabled`; si no, responde 403. Si ya hay una alerta pendiente para ese recojo, responde 409.
+- `authorized: true` se acepta **aunque haya una alerta pendiente**, la haya creado este tutor u otro. La alerta sigue
+  abierta, porque solo la cierra el colegio, y muestra la respuesta en `corrections` de `GET /api/alerts` ("Ana Quispe indicó
+  después que sí conoce a la persona"). El tutor que reportó conserva su `alertId`.
+- Si el tutor que corrigió su reporte vuelve a responder `false`, se mantiene la misma alerta, no se crea otra.
 - La respuesta se guarda en `PickupReview` (una por tutor y recojo) y se devuelve en `recognition` de `/status`,
-  `/status/detail` e `/history`. Se puede cambiar mientras no haya un reporte abierto de ese recojo (409).
+  `/status/detail` e `/history`.
 - También queda en el aviso de salida del tutor (`response`), que además se marca como leído.
 
 ## 7. Código de recojo temporal
@@ -564,7 +572,7 @@ Mensajes del usuario, del más reciente al más antiguo. Filtros: `studentId`, `
 | PUT | `/notifications/:id/read` | Marca un mensaje como leído (se guarda la primera vez). Devuelve el mensaje. |
 | PUT | `/notifications/read-all` | `{ "studentId"? }`. Marca todos (o los de un alumno). Devuelve `{ updated }`. |
 
-### `GET /school-messages`
+### `GET /messages`
 
 Mensajes que escribe el colegio (a todo el colegio o a un aula). Solo los reciben los **tutores**. Del más reciente al más
 antiguo, con `page` y `pageSize`. Van aparte de `/notifications`, y su `unread` también se cuenta aparte.
@@ -574,7 +582,7 @@ antiguo, con `page` y `pageSize`. Van aparte de `/notifications`, y su `unread` 
   "status": true,
   "data": {
     "items": [
-      { "id": "…", "title": "Reunión de padres", "body": "…", "school": "Colegio San José", "classroom": null, "sentAt": "…", "read": false, "readAt": null }
+      { "id": "…", "title": "Reunión de padres", "body": "…", "sentBy": "Ana Quispe", "audience": "Todo el colegio", "sentAt": "…", "readAt": null }
     ],
     "pagination": { "page": 1, "pageSize": 10, "total": 1, "totalPages": 1 },
     "unread": 1
@@ -582,9 +590,10 @@ antiguo, con `page` y `pageSize`. Van aparte de `/notifications`, y su `unread` 
 }
 ```
 
-- `classroom`: `{ id, name }`, o `null` si es para todo el colegio.
-- `PUT /school-messages/:id/read` lo marca como leído y lo devuelve.
-- Si el colegio elimina el mensaje, desaparece de la lista.
+- `audience`: "Todo el colegio" o el nombre del aula. `sentBy` es `null` si la cuenta de quien lo envió ya no existe.
+- `body` es texto plano y conserva los saltos de línea.
+- `POST /messages/:id/read` lo marca como leído, solo para este tutor, y lo devuelve. Repetirlo no da error.
+- Si el colegio elimina el mensaje, desaparece de la lista y `/read` responde 404.
 - Notificación push: `data: { type: "SCHOOL_MESSAGE", schoolMessageId }`, con `url: "/"` y el texto recortado a 200 caracteres.
 
 ### `GET /students/:studentId/history`
@@ -631,7 +640,7 @@ Recordatorios de recojo del alumno en un día (`?date=YYYY-MM-DD`, por defecto h
     "exitTime": "13:00",
     "firstReminderTime": "14:00",
     "onMyWay": [
-      { "guardianId": "…", "name": "Lucía Rojas", "relationship": "Madre", "byMe": false, "respondedAt": "2026-12-11T19:05:00.000Z", "time": "14:05" }
+      { "guardianId": "…", "name": "Lucía Rojas", "relationship": "Madre", "byMe": false, "respondedAt": "2026-12-11T19:05:00.000Z", "time": "14:05", "pausedUntil": "2026-12-11T19:35:00.000Z" }
     ],
     "items": [
       { "attemptNumber": 1, "total": 3, "sentAt": "2026-12-11T19:00:00.000Z", "time": "14:00", "receivedByMe": true, "notificationId": "…", "delivered": true, "read": false }
@@ -644,16 +653,18 @@ Recordatorios de recojo del alumno en un día (`?date=YYYY-MM-DD`, por defecto h
   `receivesNotifications`).
 - `exitTime` y `firstReminderTime` solo se calculan para hoy; `firstReminderTime` es `null` si el colegio no envía
   recordatorios o el alumno no tiene clases.
-- `onMyWay`: quiénes respondieron "Ya voy en camino" ese día; `[]` si nadie.
+- `onMyWay`: quiénes respondieron "Ya voy en camino" ese día, cada uno con su última respuesta; `[]` si nadie.
+  `pausedUntil` es hasta cuándo esa respuesta pausa los recordatorios.
 
 ### `POST /students/:studentId/reminders/on-my-way`
 
 Responde "Ya voy en camino" al recordatorio de hoy. Sin cuerpo; devuelve la respuesta guardada, con la forma de un
 elemento de `onMyWay`.
 
-- Detiene los recordatorios siguientes de ese día para **todos** los tutores del alumno.
+- Pausa los recordatorios **30 minutos** para **todos** los tutores del alumno. Si después sigue sin ser recogido, se
+  reanudan (ver [recordatorios-recojo.md](recordatorios-recojo.md) §3).
 - El colegio lo ve en las notas de `GET /api/pickups/uncollected`.
-- Repetirlo devuelve la primera respuesta. No se puede deshacer.
+- Se puede repetir: cada respuesta empieza otra pausa de 30 minutos. No se puede deshacer.
 - 409 si el usuario no recibió hoy un recordatorio de ese alumno, o si ya fue recogido.
 
 ## Configuración
@@ -664,6 +675,7 @@ elemento de `onMyWay`.
 | `GUARDIAN_INVITATION_TTL_HOURS` | `72` | Vigencia del código de invitación. |
 | `GUARDIAN_INVITATION_MAX_ATTEMPTS` | `5` | Intentos fallidos antes de anular el código. |
 | `GUARDIAN_AUTH_COOKIE_NAME` | `guardian_session` | Cookie de sesión del portal. |
+| `GUARDIAN_SESSION_TTL_DAYS` | `30` | Días que dura la sesión del portal desde su último uso. |
 | `GUARDIAN_PASSWORD_RESET_TTL_MINUTES` | `60` | Vigencia del enlace para recuperar la contraseña. |
 | `WEB_PUSH_PUBLIC_KEY` / `WEB_PUSH_PRIVATE_KEY` | | Claves VAPID. Se generan una sola vez con `npx web-push generate-vapid-keys`. Sin ellas los avisos se guardan pero no se envían. |
 | `WEB_PUSH_SUBJECT` | `mailto:<MAIL_SENDER_EMAIL>` | Contacto (`mailto:` o `https:`) para los servicios push. |

@@ -1,9 +1,10 @@
 import { Op, type WhereOptions } from "sequelize";
 import { AlertType } from "../../db/models/enums.ts";
-import { Alert, Pickup, Student } from "../../db/models/index.ts";
+import { Alert, Guardian, Pickup, PickupReview, Student } from "../../db/models/index.ts";
 import { isSuperadmin } from "../../helper/school-scope.helper.ts";
 import type { AlertItem, AlertListFilters } from "../../interfaces/alert.interface.ts";
-import type { AlertAttributes } from "../../interfaces/models/alert.interface.ts";
+import type { AlertAttributes, AlertInstance } from "../../interfaces/models/alert.interface.ts";
+import type { PickupReviewInstance } from "../../interfaces/models/pickup-review.interface.ts";
 import type { UserInstance } from "../../interfaces/models/user.interface.ts";
 import HttpError from "../../utils/http-error.ts";
 import { parsePagination, toPaginated, type Paginated } from "../../utils/pagination.util.ts";
@@ -24,6 +25,28 @@ function schoolWhere(currentUser: UserInstance, requested?: unknown): WhereOptio
     if (!isUuid(schoolId)) throw new HttpError(400, 'schoolId inválido');
     return { schoolId };
 }
+
+// Tutors that recognize who picked the student up, by pickup, first answer first.
+async function recognitionsOf(alerts: AlertInstance[]): Promise<Map<string, PickupReviewInstance[]>> {
+    const pickupId = alerts.flatMap((alert) => (alert.type === 'GUARDIAN_DISPUTED' && alert.pickupId ? [alert.pickupId] : []));
+    if (!pickupId.length) return new Map();
+    const reviews = await PickupReview.findAll({
+        where: { pickupId, authorized: true },
+        include: [{ model: Guardian, as: 'guardian', attributes: ['name'] }],
+        order: [['updatedAt', 'ASC']],
+    });
+    return Map.groupBy(reviews, (review) => review.pickupId);
+}
+
+// Only the answers given after the report: an earlier one doesn't correct it.
+const correctionsOf = (alert: AlertInstance, reviews: PickupReviewInstance[] = []): AlertItem['corrections'] => reviews
+    .filter((review) => alert.type === 'GUARDIAN_DISPUTED' && review.updatedAt > alert.createdAt)
+    .map((review) => ({
+        name: review.guardian!.name,
+        answeredAt: review.updatedAt.toISOString(),
+        note: review.note,
+        message: `${review.guardian!.name} indicó después que sí conoce a la persona`,
+    }));
 
 // GET /api/alerts. Newest first, paginated. Filters: type, resolved (true / false) and, for SUPERADMIN, schoolId.
 export async function list(filters: AlertListFilters = {}, currentUser?: UserInstance): Promise<Paginated<AlertItem>> {
@@ -50,7 +73,10 @@ export async function list(filters: AlertListFilters = {}, currentUser?: UserIns
         limit,
         offset,
     });
-    const urls = await photoUrls(rows.flatMap((alert) => (alert.pickup ? [alert.pickup] : [])));
+    const [urls, recognitions] = await Promise.all([
+        photoUrls(rows.flatMap((alert) => (alert.pickup ? [alert.pickup] : []))),
+        recognitionsOf(rows),
+    ]);
 
     const items = rows.map((alert): AlertItem => ({
         id: alert.id,
@@ -67,6 +93,7 @@ export async function list(filters: AlertListFilters = {}, currentUser?: UserIns
             occurredAt: alert.pickup.occurredAt.toISOString(),
             photoUrl: urls.get(alert.pickup.id) ?? null,
         } : null,
+        corrections: correctionsOf(alert, recognitions.get(alert.pickupId ?? '')),
     }));
     return toPaginated(items, count, page, pageSize);
 }

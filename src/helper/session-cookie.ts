@@ -39,6 +39,12 @@ function readCookie(req: Request, name: string) {
   return undefined;
 }
 
+// Sends the cookie again with the new expiry of a renewed session, only to clients that use the cookie.
+export function renewSessionCookie(req: Request, res: Response, expiresAt: Date, portal: SessionPortal) {
+  const token = readCookie(req, cookieName(portal));
+  if (token) setSessionCookie(res, token, expiresAt, portal);
+}
+
 // Session cookie first (browser); `Authorization: Bearer <token>` still works for non-browser clients.
 export function getSessionToken(req: Request, portal: SessionPortal = 'admin') {
   const fromCookie = readCookie(req, cookieName(portal));

@@ -3,7 +3,7 @@ import * as authService from '../modules/auth/auth.service.ts';
 import type { RoleFlag } from '../db/models/enums.ts';
 import type { UserInstance } from '../interfaces/models/user.interface.ts';
 import type { SessionInstance } from '../interfaces/models/session.interface.ts';
-import { getSessionToken } from '../helper/session-cookie.ts';
+import { getSessionToken, renewSessionCookie } from '../helper/session-cookie.ts';
 import HttpError from '../utils/http-error.ts';
 
 declare global {
@@ -28,12 +28,13 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
 }
 
 // Same for the parents' web: its own cookie (or Bearer token), and only GUARDIAN users. Sets req.user (the
-// guardian's user) and req.authSession.
+// guardian's user) and req.authSession. These sessions are renewed with use.
 export async function authenticateGuardian(req: Request, res: Response, next: NextFunction) {
   const token = getSessionToken(req, 'guardian');
   if (!token) throw new HttpError(401, 'Falta el token de sesión');
 
-  const { session, user } = await authService.validateToken(token, 'guardian');
+  const { session, user, renewed } = await authService.validateToken(token, 'guardian');
+  if (renewed) renewSessionCookie(req, res, session.expiresAt, 'guardian');
   req.user = user;
   req.authSession = session;
   next();
@@ -50,7 +51,8 @@ export async function authenticateAny(req: Request, res: Response, next: NextFun
   for (const [token, portal] of [[adminToken, 'admin'], [guardianToken, 'guardian']] as const) {
     if (!token) continue;
     try {
-      const { session, user } = await authService.validateToken(token, portal);
+      const { session, user, renewed } = await authService.validateToken(token, portal);
+      if (renewed) renewSessionCookie(req, res, session.expiresAt, portal);
       req.user = user;
       req.authSession = session;
       return next();
